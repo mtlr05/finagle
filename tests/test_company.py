@@ -582,3 +582,61 @@ def test_reinvestment_rate_errors_when_roict_does_not_exceed_the_inflation_offse
         financials['capex'], financials, lam=1, inflation=0.25) is None
     assert 'not positive' in _read_log('BADR')
     os.remove('BADR.log')
+
+
+def test_forecast_dwc_holds_working_capital_at_its_share_of_revenue():
+    year = 5
+    revenue = [100, 110, 121, 130, 140, 150]
+    financials = {'revenue': list(revenue), 'dwc': [0] * (year + 1)}
+    snapshot = copy.deepcopy(financials)
+    company = _capex_model('DWC1', year)
+    result = company.forecast_dwc([1, 2, 3], financials, 10)
+    assert financials == snapshot
+    assert [round(item, 3) for item in result] == [1, 2, 3, 1.116, 1.240, 1.240]
+    assert 10 + sum(result[1:]) == pytest.approx(15 * 150 / 121)
+    assert company._forecasts['dwc'] == result
+    os.remove('DWC1.log')
+
+
+def test_forecast_dwc_is_zero_when_revenue_is_missing():
+    year = 3
+    financials = {'revenue': [0, 0, 0, 0], 'dwc': [9, 9, 9, 9]}
+    company = _capex_model('DWC0', year)
+    result = company.forecast_dwc([4, 5], financials, 20)
+    assert result == [4, 5, 0, 0]
+    assert 'revenue is zero or missing' in _read_log('DWC0')
+    os.remove('DWC0.log')
+
+
+def test_forecast_dwc_keeps_a_full_list():
+    year = 5
+    full = [1, 2, 3, 4, 5, 6]
+    financials = {'revenue': [100, 200, 300, 400, 500, 600]}
+    company = _capex_model('DWCF', year)
+    assert company.forecast_dwc(full, financials, 10) == full
+    os.remove('DWCF.log')
+
+
+def test_method_1_terminal_capex_uses_the_forecast_dwc():
+    year = 4
+    financials = _statements(year)
+    company = _capex_model('DWCC', year)
+    dwc = company.forecast_dwc([2], financials, 40)
+    capex = company.forecast_capex(financials['capex'], financials, method=1)
+    C = 0.02 / 0.20 * (1 - 0.25)
+    da_t = 12 / 220 * 280
+    capex_t = da_t * (1 - C) - dwc[year] + C * (140 - 5)
+    assert dwc[year] == pytest.approx(4)
+    assert capex[year] == pytest.approx(capex_t)
+    assert capex[year] != pytest.approx(da_t * (1 - C) - 1 + C * (140 - 5))
+    os.remove('DWCC.log')
+
+
+def test_forecast_dwc_warns_when_it_runs_after_forecast_capex():
+    year = 4
+    financials = _statements(year)
+    company = _capex_model('DWCO', year)
+    company.forecast_capex(financials['capex'], financials, method=1)
+    company.forecast_dwc([2], financials, 40)
+    assert 'rerun forecast_capex' in _read_log('DWCO')
+    os.remove('DWCO.log')

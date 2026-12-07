@@ -7,7 +7,7 @@ BASELINE_PRIORITY = ('prompt', 'article', 'attachment', '10k', 'yahoo')
 BASES = ('fiscal_year', 'ttm', 'quarter')
 PATHS = ('ebitda', 'earnings', 'fcfe')
 DEBT_MODES = ('hold', 'path', 'target')
-DWC_MODES = ('zero', 'path')
+DWC_MODES = ('zero', 'path', 'revenue')
 DISTRIBUTION_MODES = ('none', 'max_buybacks', 'buyback_schedule', 'retain')
 PRICE_PATHS = ('constant', 'proportional')
 EBITDA_DEFINITIONS = ('before_sbc', 'after_sbc')
@@ -182,6 +182,15 @@ CASE_JSON_SCHEMA = {
                 'cash': _leaf_prop('Year-0 excess cash and short-term investments, millions.'),
                 'nol': _leaf_prop('Year-0 net operating loss, millions. Use 0 only as an explicit assumption.'),
                 'noa': _leaf_prop('Year-0 non-operating assets, millions. Use 0 only as an explicit assumption.'),
+                'wc': _leaf_prop(
+                    'Year-0 non-cash working capital, millions. Current assets minus cash and '
+                    'short-term investments, minus current liabilities net of current debt. '
+                    'forecast_dwc holds this balance at its share of revenue.'
+                ),
+                'dwc': _leaf_prop(
+                    'Year-0 change in non-cash working capital, millions. '
+                    'The year-0 balance minus the prior year. Use 0 only as an explicit assumption.'
+                ),
             },
         },
         'forecast': {
@@ -193,7 +202,7 @@ CASE_JSON_SCHEMA = {
                 'That path is organic unless ebitda_basis is total. '
                 'Deals that close after year 0 are acquisitions, not extra EBITDA in the path. '
                 'capex and sbc may be shorter than the horizon; they are extended. '
-                'dwc is not extended: zero, or one value per year.'
+                'dwc is zero, a full path, or revenue, which holds year-0 working capital at its share of revenue.'
             ),
             'properties': {
                 'ebitda_basis': _leaf_prop(
@@ -268,10 +277,16 @@ CASE_JSON_SCHEMA = {
                 'dwc': {
                     'type': 'object',
                     'additionalProperties': False,
-                    'description': 'Change in non-cash working capital. zero, or an explicit path covering every year.',
+                    'description': (
+                        'Change in non-cash working capital. zero holds it flat. path is one value per year. '
+                        'revenue keeps an optional explicit prefix and then holds year-0 working capital at its share of revenue.'
+                    ),
                     'properties': {
-                        'mode': _leaf_prop('zero or path.'),
-                        'values': _leaf_prop('One value per year, millions, when mode is path. Index 0 is the baseline.'),
+                        'mode': _leaf_prop('zero, path, or revenue.'),
+                        'values': _leaf_prop(
+                            'Path: one value per year, millions. Index 0 is the baseline. '
+                            'Revenue: an optional explicit prefix starting at year 0, no longer than the horizon.'
+                        ),
                     },
                 },
             },

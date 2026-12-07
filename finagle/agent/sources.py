@@ -19,9 +19,9 @@ from finagle.agent.yahoo import PERIOD_TOLERANCE_DAYS, yahoo_baseline
 CANADIAN_SUFFIXES = ('.TO', '.V', '.CN', '.NE')
 FIELDS = (
     'date', 'revenue', 'ebitda', 'capex', 'da', 'tax', 'interest', 'sbc',
-    'debt', 'cash', 'nol', 'noa', 'gross_margin',
+    'debt', 'cash', 'nol', 'noa', 'gross_margin', 'wc', 'dwc',
 )
-_OPTIONAL = ('gross_margin',)
+_OPTIONAL = ('gross_margin', 'wc', 'dwc')
 _UNITLESS = ('date', 'ebitda_definition', 'gross_margin')
 _NO_MATCH = 10 ** 6
 _NESTED = ('baseline', 'market', 'rates', 'forecast', 'debt', 'distribution', 'leaves', 'name')

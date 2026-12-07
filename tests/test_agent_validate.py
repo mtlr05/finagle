@@ -65,6 +65,32 @@ def test_duplicate_debt_target_is_rejected():
     assert any('only one debt target' in error for error in report['errors'])
 
 
+def test_revenue_mode_needs_year_zero_working_capital():
+    case = minimal_case()
+    case['forecast']['dwc'] = {'mode': leaf('revenue')}
+    report = validate_case(case)
+    assert 'baseline.wc' in report['missing']
+    assert 'baseline.dwc' in report['missing']
+
+
+def test_revenue_mode_accepts_a_short_prefix():
+    case = minimal_case()
+    case['baseline']['wc'] = leaf(12)
+    case['baseline']['dwc'] = leaf(1)
+    case['forecast']['dwc'] = {'mode': leaf('revenue'), 'values': leaf([1, 2])}
+    report = validate_case(case)
+    assert report['errors'] == []
+    assert report['missing'] == []
+
+
+def test_a_revenue_prefix_cannot_run_past_the_horizon():
+    case = minimal_case()
+    case['baseline']['wc'] = leaf(12)
+    case['forecast']['dwc'] = {'mode': leaf('revenue'), 'values': leaf([1, 2, 3, 4])}
+    report = validate_case(case)
+    assert any('longer' in error and 'dwc' in error for error in report['errors'])
+
+
 def test_short_dwc_path_is_rejected():
     case = minimal_case()
     case['forecast']['dwc'] = {

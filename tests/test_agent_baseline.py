@@ -2,13 +2,14 @@ import pandas as pd
 import pytest
 
 from finagle.agent.baseline import (
+    _add_working_capital,
     get_10k_baseline,
     leaves_from_baseline,
     sec_baseline,
     shares_from_facts,
 )
 from finagle.sec import Baseline, baseline_from_facts
-from tests.test_sec import PERIOD, _clean
+from tests.test_sec import PERIOD, _clean, _fact
 
 
 def test_leaves_unwrap_year_zero_lists_and_keep_the_tag():
@@ -74,7 +75,8 @@ def test_get_10k_baseline_maps_the_helper_and_the_share_count(monkeypatch):
     assert result['baseline']['ebitda']['value'] == 25.0
     assert result['baseline']['debt']['value'] == 45.0
     assert result['shares']['value'] == 46.0
-    assert 'dwc' in result['not_in_10k']
+    assert 'dwc' not in result['not_in_10k']
+    assert 'nol' in result['not_in_10k']
     assert '10-K' in result['note']
 
 
@@ -157,6 +159,46 @@ def test_missing_fact_stays_visible():
     leaves = leaves_from_baseline(baseline)
     assert leaves['interest']['value'] is None
     assert 'not found' in leaves['interest']['evidence']
+
+
+def test_working_capital_comes_from_the_10k_and_the_prior_year():
+    prior = '2022-12-31'
+    payload = _clean()
+    usgaap = payload['facts']['us-gaap']
+    usgaap['AssetsCurrent'] = {'units': {'USD': [
+        _fact(50_000_000, instant=True),
+        _fact(40_000_000, end=prior, instant=True),
+    ]}}
+    usgaap['LiabilitiesCurrent'] = {'units': {'USD': [
+        _fact(30_000_000, instant=True),
+        _fact(25_000_000, end=prior, instant=True),
+    ]}}
+    usgaap['DebtCurrent']['units']['USD'].append(_fact(4_000_000, end=prior, instant=True))
+    usgaap['CashAndCashEquivalentsAtCarryingValue']['units']['USD'].append(
+        _fact(6_000_000, end=prior, instant=True))
+    usgaap['ShortTermInvestments']['units']['USD'].append(
+        _fact(0, end=prior, instant=True))
+
+    leaves = {}
+    _add_working_capital(leaves, payload, PERIOD, 1_000_000)
+    # 50 - (8+2) - (30 - 5) = 15; prior 40 - 6 - (25 - 4) = 13
+    assert leaves['wc']['value'] == 15.0
+    assert leaves['wc']['source'] == '10k'
+    assert leaves['wc']['basis'] == 'fiscal_year'
+    assert 'AssetsCurrent' in leaves['wc']['evidence']
+    assert leaves['dwc']['value'] == 2.0
+    assert prior in leaves['dwc']['note']
+
+
+def test_working_capital_without_a_prior_year_leaves_dwc_unset():
+    payload = _clean()
+    usgaap = payload['facts']['us-gaap']
+    usgaap['AssetsCurrent'] = {'units': {'USD': [_fact(50_000_000, instant=True)]}}
+    usgaap['LiabilitiesCurrent'] = {'units': {'USD': [_fact(30_000_000, instant=True)]}}
+    leaves = {}
+    _add_working_capital(leaves, payload, PERIOD, 1_000_000)
+    assert leaves['wc']['value'] == 15.0
+    assert 'dwc' not in leaves
 
 
 def _share(val, end=PERIOD, filed='2024-02-20', segment=None):

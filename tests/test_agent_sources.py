@@ -735,6 +735,48 @@ def test_read_pdf_marks_a_chart_unread_when_ocr_is_missing(tmp_path):
     assert result['pages'][0]['charts'][0]['needs_visual_read'] is True
 
 
+def test_working_capital_defaults_to_its_share_of_revenue():
+    case = {
+        'baseline': {'wc': leaf(12.0, '10k', 'current assets', period_end=FY23,
+                                basis='fiscal_year', currency='USD')},
+        'forecast': {},
+        'rates': {},
+    }
+    filled = apply_defaults(case, fetch_yield=False)
+    assert case['forecast']['dwc']['mode']['value'] == 'revenue'
+    assert 'share of revenue' in case['forecast']['dwc']['mode']['evidence']
+    assert case['baseline']['dwc']['value'] == 0
+    assert case['baseline']['dwc']['source'] == 'assumption'
+    assert 'forecast.dwc.mode' in filled['filled']
+    assert 'baseline.dwc' in filled['filled']
+
+
+def test_missing_working_capital_stays_at_no_change():
+    case = {'baseline': {}, 'forecast': {}, 'rates': {}}
+    apply_defaults(case, fetch_yield=False)
+    assert case['forecast']['dwc']['mode']['value'] == 'zero'
+    assert 'could not be loaded' in case['forecast']['dwc']['mode']['evidence']
+
+
+def test_yahoo_baseline_reads_working_capital_from_the_prior_column():
+    rows = {period: dict(values) for period, values in YAHOO_ROWS.items()}
+    rows[FY23].update({
+        'Current Assets': 200e6, 'Current Liabilities': 90e6, 'Current Debt': 20e6,
+    })
+    rows[FY22].update({
+        'Current Assets': 150e6, 'Current Liabilities': 70e6, 'Current Debt': 10e6,
+    })
+    names = _BALANCE + ('Current Assets', 'Current Liabilities', 'Current Debt')
+    handle = FakeTicker(rows, FakeYahoo().info)
+    handle.balance_sheet = _table(rows, names)
+    result = yahoo_baseline('XMPL', client=lambda symbol: handle)
+    # FY23: 200 - 95 - (90 - 20) = 35. FY22: 150 - 80 - (70 - 10) = 10.
+    assert result['baseline']['wc']['value'] == pytest.approx(35.0)
+    assert result['baseline']['wc']['source'] == 'yahoo'
+    assert result['baseline']['dwc']['value'] == pytest.approx(25.0)
+    assert 'dwc' not in result['not_in_yahoo']
+
+
 def test_yahoo_gross_profit_becomes_a_margin():
     rows = {FY23: dict(YAHOO_ROWS[FY23])}
     handle = FakeTicker(rows, FakeYahoo().info)

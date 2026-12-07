@@ -39,7 +39,7 @@ _NOTES = {
     'interest': 'Interest expense, as a positive number.',
     'debt': 'Yahoo Total Debt can include lease liabilities.',
 }
-_NOT_IN_YAHOO = ['dwc', 'nol', 'noa', 're', 'rd', 't', 'gt', 'roict', 'dividend']
+_NOT_IN_YAHOO = ['nol', 'noa', 're', 'rd', 't', 'gt', 'roict', 'dividend']
 _GROSS_ROWS = ('Gross Profit',)
 
 # Last close of the 10-year yield for the reporting currency. EUR uses the
@@ -165,12 +165,64 @@ def _leaves(frames, period_end, currency):
             None,
             'Gross profit divided by revenue.',
         )
+    _add_working_capital(leaves, frames, period_end, currency)
     leaves['ebitda_definition'] = {
         'value': 'before_sbc',
         'source': 'yahoo',
         'evidence': 'rebuilt as Operating Income + D&A + Stock Based Compensation',
     }
     return leaves
+
+
+def _add_working_capital(leaves, frames, period_end, currency):
+    '''Non-cash working capital from the balance sheet, and the prior column.
+
+    WC is current assets minus cash and short-term investments, minus
+    current liabilities net of current debt. A missing current-debt row is
+    zero. dwc is this column minus the prior annual column.
+    '''
+    current = _wc_balance(frames, period_end)
+    if current is None:
+        return
+    wc, evidence = current
+    leaves['wc'] = _leaf(
+        wc, evidence, period_end, currency,
+        'Non-cash working capital: current assets minus cash and short-term '
+        'investments, minus current liabilities net of current debt.',
+    )
+    periods = _periods(frames)
+    if period_end not in periods:
+        return
+    index = periods.index(period_end)
+    if index + 1 >= len(periods):
+        return
+    prior_end = periods[index + 1]
+    prior = _wc_balance(frames, prior_end)
+    if prior is None:
+        return
+    prior_wc, prior_evidence = prior
+    leaves['dwc'] = _leaf(
+        wc - prior_wc,
+        '%s minus %s' % (evidence, prior_evidence),
+        period_end,
+        currency,
+        'Year-0 working capital minus the prior annual column at %s.' % prior_end,
+    )
+
+
+def _wc_balance(frames, period_end):
+    _assets_row, assets = _lookup(frames, ('Current Assets',), period_end)
+    _liab_row, liabilities = _lookup(frames, ('Current Liabilities',), period_end)
+    cash_row, cash = _lookup(
+        frames, ('Cash Cash Equivalents And Short Term Investments',), period_end)
+    if assets is None or liabilities is None or cash is None:
+        return None
+    debt_row, debt = _lookup(frames, ('Current Debt',), period_end)
+    debt_value = 0.0 if debt is None else debt
+    debt_name = debt_row or '0'
+    raw = assets - cash - (liabilities - debt_value)
+    evidence = 'Current Assets - (%s) - (Current Liabilities - %s)' % (cash_row, debt_name)
+    return raw / _SCALE, evidence
 
 
 def _ebitda(found, period_end, currency):

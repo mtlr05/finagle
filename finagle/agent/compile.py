@@ -277,7 +277,7 @@ def _compile_ebitda(data):
         'ebitda': ebitda_series,
         'capex': capex_series,
         'sbc': sbc_series,
-        'dwc': _dwc_series(forecast, year),
+        'dwc': _dwc_series(forecast, year, baseline),
         'tax': _as_list(_require(baseline, 'tax')),
         'da': _as_list(_require(baseline, 'da')),
         'debt': _debt_series(data, baseline, year),
@@ -304,6 +304,15 @@ def _compile_ebitda(data):
         steps.append({
             'method': 'forecast_ebitda',
             'args': args,
+            'pass_financials': True,
+        })
+    if (forecast.get('dwc') or {}).get('mode') == 'revenue':
+        steps.append({
+            'method': 'forecast_dwc',
+            'args': {
+                'dwc_f': list(financials['dwc']),
+                'wc0': _require(baseline, 'wc'),
+            },
             'pass_financials': True,
         })
     if forecast_sbc:
@@ -375,14 +384,20 @@ def _compile_ebitda(data):
     }
 
 
-def _dwc_series(forecast, year):
+def _dwc_series(forecast, year, baseline=None):
     dwc = forecast.get('dwc') or {}
     mode = dwc.get('mode')
     if mode == 'zero':
         return [0] * (year + 1)
     if mode == 'path':
         return _as_list(_require(dwc, 'values'))
-    raise CompileError('forecast.dwc.mode must be zero or path')
+    if mode == 'revenue':
+        if dwc.get('values') is not None:
+            return _as_list(dwc['values'])
+        if not isinstance(baseline, dict):
+            raise CompileError('forecast.dwc mode revenue needs baseline.dwc')
+        return [_require(baseline, 'dwc')]
+    raise CompileError('forecast.dwc.mode must be zero, path, or revenue')
 
 
 def _debt_series(data, baseline, year):

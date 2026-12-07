@@ -48,10 +48,10 @@ When no source states them, `build_baseline` fills:
 - `t` = 0.21, the US federal statutory rate.
 - `rd` = year-0 interest / year-0 debt, when debt is not zero. A blank Yahoo `Interest Expense` uses signed net interest income, flipped so an expense is positive.
 - `nol` = 0 and `noa` = 0. Neither is in the SEC or yfinance feeds.
-- Working capital does not change (`forecast.dwc.mode` = `zero`).
+- `forecast.dwc.mode` = `revenue` when year-0 working capital loads, and `zero` otherwise. `forecast_dwc` runs before `forecast_capex`. With `k` the last explicit index, `WC_k = wc0 + dwc[1] + ... + dwc[k]`, and `dwc[i+1] = WC[i] * (revenue[i+1] / revenue[i] - 1)`. Year 0 is not added to the anchor. When revenue is zero or missing, that year's dwc is 0.
 - Distribution mode is `none` (free cash flow to equity is paid out, with no buybacks).
 
-When no source states a capex or stock-based-compensation path, leave `forecast.capex` and `forecast.sbc` unset. Do not repeat the year-0 amount across the horizon. `run_case` then calls `forecast_sbc` and `forecast_capex`. If a case still assumes a full capex or SBC path, or repeats the year-0 amount, `run_case` cuts it back to year 0, warns, and runs `forecast_capex` and `forecast_sbc`. When revenue is forecast, capex method 1 keeps the last supplied depreciation-to-revenue ratio, solves terminal capex from `b = (gt - lam * inflation) / (roict - lam * inflation)`, and bridges the open years with revenue. `lam` of 0 is `gt / roict`. `lam` of 1 is the Bradley-Jarrell rate. Otherwise capex holds the last capex-to-EBITDA ratio, and the same rate sets terminal depreciation. SBC holds the last SBC-to-EBITDA ratio unless a terminal rate is set. A stated path is still a short or full list, and a full list is kept.
+When no source states a capex or stock-based-compensation path, leave `forecast.capex` and `forecast.sbc` unset. Do not repeat the year-0 amount across the horizon. `run_case` then calls `forecast_dwc` before `forecast_capex` when working capital follows revenue, and calls `forecast_sbc` and `forecast_capex`. If a case still assumes a full capex or SBC path, or repeats the year-0 amount, `run_case` cuts it back to year 0, warns, and runs `forecast_capex` and `forecast_sbc`. When revenue is forecast, capex method 1 keeps the last supplied depreciation-to-revenue ratio, solves terminal capex from `b = (gt - lam * inflation) / (roict - lam * inflation)`, and bridges the open years with revenue. `lam` of 0 is `gt / roict`. `lam` of 1 is the Bradley-Jarrell rate. Otherwise capex holds the last capex-to-EBITDA ratio, and the same rate sets terminal depreciation. SBC holds the last SBC-to-EBITDA ratio unless a terminal rate is set. A stated path is still a short or full list, and a full list is kept.
 
 ## A follow-up
 
@@ -74,7 +74,7 @@ Terminal depreciation or terminal capex can come out negative. The valuation sti
 ## What to report
 
 1. `value_per_share` (free cash flow to equity) and `value_per_share_DDM` (dividend discount)
-2. Every input whose source is `assumption`, with its reason. `lam` and `inflation` are in that list when no source stated them. `inflation` loaded from FRED or the IMF is reported with that source instead.
+2. Every input whose source is `assumption`, with its reason. `lam` and `inflation` are in that list when no source stated them. `inflation` loaded from FRED or the IMF is reported with that source instead. Year-0 working capital loaded from the 10-K or yfinance is reported with that source. `forecast.dwc.mode` and a zero `baseline.dwc` are assumptions when no source stated them.
 3. Validation warnings, log errors, and `sanity_flags`
 4. The article's price target, next to the model value
 5. `notebook_code`, so a person can rerun the same case in a notebook
@@ -100,7 +100,7 @@ The article workflow above is unchanged. This section applies only when the requ
 
 - The inputs are the Forecaster's sales growth, EBITDA growth, `me`, `mc`, `gsnext`, EBITDA basis, and any acquisitions in the forecast, plus `prompt_inputs`. `prompt_inputs` are only leaves the user stated, as explicit values, with the user's words and date. Source is `prompt`.
 - Do not treat the request as an article valuation. Do not fill a leaf from a PDF or from a default when the request already has it.
-- `build_baseline` still supplies price, shares, the risk-free rate, the cost of equity, terminal growth, the year-0 figures, and the unstated assumptions in Defaults (horizon, tax rate, cost of debt, tax losses, non-operating assets, working capital, distribution, the debt target, `lam` of 0.25, and expected inflation), unless a `prompt_inputs` item states one.
+- `build_baseline` still supplies price, shares, the risk-free rate, the cost of equity, terminal growth, the year-0 figures, and the unstated assumptions in Defaults (horizon, tax rate, cost of debt, tax losses, non-operating assets, working capital held at its year-0 share of revenue when that balance loads and otherwise unchanged, distribution, the debt target, `lam` of 0.25, and expected inflation), unless a `prompt_inputs` item states one.
 - Apply the request with `update_case` after `build_baseline`. Forecaster leaves first, then `prompt_inputs`. `build_baseline` drops a prompt leaf that has no fiscal-year basis, so these leaves go on afterwards.
 - Report every leaf filled by default (`source` `assumption`). Do not apply a post-run factor. Do not write the company report. The Forecaster does that from the result file.
 - A Grok Bot fast-forwards its own clone to `origin/main` before the run and records the commit. If the fast-forward fails, stop. Do not reset. A Cursor session does not pull. It uses the checkout it was given and records that commit.

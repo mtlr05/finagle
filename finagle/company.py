@@ -52,7 +52,9 @@ class company:
     date = date of the last reporting quarter, list size 1
     ebitda = earnings before, interest, tax, depreciation or amortization, list size 1 or years
     capex = capital expenditure, list size 1 or years
-    dwc = changes in non-cash workking capital, list size years
+    dwc = change in non-cash working capital. forecast_dwc keeps an explicit
+    prefix and then holds working capital at its share of revenue. Otherwise
+    a list covering every year.
     tax = ttm reported taxes, list size 1
     da = ttm depreciation and amortization, list size 1
     debt = short and long term debt, list of size years
@@ -817,6 +819,77 @@ class company:
             sbc.append(float(streamed[i]) * float(ebitda[i]))
         return float(sbc[self.year])
 
+    def _finite_number(self, value):
+        '''A finite number, kept as an int when it is a whole number.'''
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not np.isfinite(number):
+            return None
+        if number.is_integer():
+            return int(number)
+        return number
+
+    def forecast_dwc(self, dwc_f, financials, wc0):
+        '''Hold non-cash working capital at its anchor share of revenue.
+
+        ``dwc_f[0]`` is the year-0 change. It stays in the series and is not
+        added to the anchor, because ``wc0`` is already the balance at the
+        end of year 0. With ``k`` the last explicit index,
+        ``WC_k = wc0 + dwc_f[1] + ... + dwc_f[k]``. Each later year is
+        ``dwc[i+1] = WC[i] * (revenue[i+1] / revenue[i] - 1)``. When revenue
+        is zero or missing, that year's dwc is 0 and WC is held. A list that
+        already covers every year is kept as given. The series is stored for
+        ``load_financials`` and returned. The caller's dictionary is not
+        modified.
+
+        Run this before ``forecast_capex``. Method 1 reads the stored dwc.
+        '''
+        values, length = self._prefixed_series(dwc_f)
+        if length <= 0:
+            self.log.error('dwc forecast is empty')
+            return None
+        anchor = self._finite_number(wc0)
+        if anchor is None:
+            self.log.error('forecast_dwc wc0 must be a finite number')
+            return None
+        if 'capex' in self._forecasts:
+            self.log.warning(
+                'forecast_dwc ran after forecast_capex; rerun forecast_capex '
+                'so method 1 uses this dwc')
+
+        dwc = []
+        for item in values[:length]:
+            number = self._finite_number(item)
+            if number is None:
+                self.log.error('dwc forecast must be finite numbers')
+                return None
+            dwc.append(number)
+
+        if length < self.year + 1:
+            wc = anchor + sum(dwc[1:])
+            revenue = self._lookup_series(financials, 'revenue')
+            warned = False
+            for i in range(length - 1, self.year):
+                if (
+                    not self._finite_nonzero(revenue, i)
+                    or not self._finite_nonzero(revenue, i + 1)
+                ):
+                    dwc.append(0)
+                    if not warned:
+                        self.log.warning(
+                            'revenue is zero or missing, so dwc is 0 after the '
+                            'explicit years and working capital is held')
+                        warned = True
+                    continue
+                change = wc * (float(revenue[i + 1]) / float(revenue[i]) - 1.0)
+                dwc.append(self._finite_number(change))
+                wc += dwc[-1]
+
+        self._forecasts['dwc'] = list(dwc)
+        return dwc
+
     def forecast_sbc(self, sbc_f, financials, sbc_rate_t=None):
         '''creates an stock-based compensation (sbc) forecast and stores it on
         the instance.
@@ -872,10 +945,22 @@ class company:
         return sbc
 
     def load_financials(self, financials):
-        '''
+        '''Copy financials into the model and overlay stored forecasts.
+
+        ``forecast_ebitda``, ``forecast_dwc``, ``forecast_sbc``, and
+        ``forecast_capex`` store series on the instance and do not change
+        ``self.fin``. This is the only step that copies those series in.
+        Call it after the last ``forecast_*`` call, even when ``financials``
+        was passed to the constructor. You can skip it only when no
+        ``forecast_*`` method runs and ``financials`` went to the constructor.
+        It also clears recorded capital actions, so it has to come before
+        ``fcf_from_ebitda`` and every ``fcf_to_*`` call.
+
         Args:
+            financials: the input dictionary. It is copied and not modified.
 
         Returns:
+            None
         '''
         financials = copy.deepcopy(financials)
         for key, series in self._forecasts.items():

@@ -96,8 +96,8 @@ See [Example](#example) for a full ATKR case with acquisitions. For a new compan
 Methods should generally be run in this order:
 
 1. `company(...)` — optionally pass `financials` to load immediately
-2. `forecast_ebitda` / `forecast_sbc` / `forecast_capex` — store series on the instance **before** load when forecasts are incomplete. Call `forecast_sbc` before `forecast_capex` when capex method 1 should use a terminal SBC rate. The caller's dict is left unchanged; `load_financials` overlays those stored series.
-3. `load_financials` — if not loaded in `__init__`
+2. `forecast_ebitda`, then `forecast_dwc`, then `forecast_sbc`, then `forecast_capex`. These store series on the instance. They do not change the dict. Call `forecast_dwc` before `forecast_capex`, and call `forecast_sbc` before `forecast_capex` when capex method 1 should use a terminal SBC rate. `load_financials` overlays the stored series.
+3. `load_financials` — after any `forecast_*` call, even if `financials` went to `__init__`. Otherwise only if not loaded in `__init__`.
 4. `fcf_from_ebitda` **or** `fcf_from_earnings` (or pass `fcfe` / `fcff` / `fcf` into the constructor for a direct DCF)
 5. Optional capital actions (many re-call `fcf_from_ebitda`): `fcf_to_acquire`, `fcf_to_debt`, `noa_to_dispose`, then `fcf_to_allocate` / `fcf_to_buyback` / `fcf_to_bs`
 6. `value()` once FCF and allocation decisions are final
@@ -106,7 +106,7 @@ Methods should generally be run in this order:
 ```mermaid
 flowchart LR
   init[company init]
-  forecast[forecast_ebitda / capex / sbc]
+  forecast[forecast_ebitda / dwc / sbc / capex]
   load[load_financials]
   fcf[fcf_from_ebitda or fcf_from_earnings]
   allocate[fcf_to_acquire / debt / allocate]
@@ -129,7 +129,7 @@ company(
 
 | Parameter | Default | Purpose |
 |-----------|---------|---------|
-| `financials` | `None` | Dict of financial inputs; if provided, calls `load_financials()` immediately |
+| `financials` | `None` | Dict of financial inputs; if provided, calls `load_financials()` immediately. A later `forecast_*` call still needs `load_financials`. |
 | `ticker` | `None` | Ticker symbol; used for `{ticker}.log` and `{ticker}.xlsx` |
 | `re` | `None` | Cost of equity |
 | `rd` | `None` | Cost of debt |
@@ -233,7 +233,7 @@ Year 0 is the last completed fiscal year, never trailing twelve months, because 
 
 `build_baseline` does the merge. The baseline year is the highest source's fiscal year; lower sources only fill that same year, and a newer fiscal year in the data is reported as a warning. Every reported figure carries `basis: "fiscal_year"`, its `period_end`, and its `currency`, and `validate_case` rejects a mix of years or currencies.
 
-When a value is still empty, the merge fills it. The EBITDA margin `me` is year-0 EBITDA over revenue. The contribution margin `mc` is the average of `me` and the gross margin, or `me` when gross margin was not found. The forecast uses those margins so the years after any stated growth list follow sales. A stated EBITDA growth rate is kept. The cost of equity is 0.055 plus the 10-year yield of the reporting currency, terminal growth equals that yield and cannot exceed it, and terminal ROIC is 15 percent. The inflation pass-through `lam` is 0.25. Expected inflation is the FRED 10-year breakeven for USD, the IMF furthest-year CPI projection for another mapped currency, and 0.02 when neither loads. The reinvestment rate is `(gt - lam * inflation) / (roict - lam * inflation)`. The price is the last close. With no debt policy, the target leverage is the year-0 Debt/EBITDA. A buyback uses a proportional price path.
+When a value is still empty, the merge fills it. The EBITDA margin `me` is year-0 EBITDA over revenue. The contribution margin `mc` is the average of `me` and the gross margin, or `me` when gross margin was not found. The forecast uses those margins so the years after any stated growth list follow sales. A stated EBITDA growth rate is kept. The cost of equity is 0.055 plus the 10-year yield of the reporting currency, terminal growth equals that yield and cannot exceed it, and terminal ROIC is 15 percent. The inflation pass-through `lam` is 0.25. Expected inflation is the FRED 10-year breakeven for USD, the IMF furthest-year CPI projection for another mapped currency, and 0.02 when neither loads. The reinvestment rate is `(gt - lam * inflation) / (roict - lam * inflation)`. The price is the last close. With no debt policy, the target leverage is the year-0 Debt/EBITDA. A buyback uses a proportional price path. Working capital is held at its year-0 share of revenue when that balance loads from the 10-K or yfinance, and is left unchanged when it does not. `forecast_dwc` runs before `forecast_capex`.
 
 ```python
 from finagle.agent import build_baseline
@@ -313,6 +313,10 @@ Use `--transport streamable-http` for a remote client. Hosting the server at a p
 
 Build a multi-year EBITDA forecast (and optionally revenue). Growth rates `gf` (float or list) are interpolated to terminal growth `gt`. If `me`, `mc`, and `gsnext` are all set, later years use a margin / sales-growth path. Revenue supplied in `financials` is kept on the earlier years, and the open years between the last supplied revenue and the first calculated revenue are linear in EBITDA. Otherwise EBITDA compounds by growth and `revenue` is filled with `0`. When `financials` is passed, the series are stored on the instance for `load_financials`. The caller's dict is not modified. `financials=None` (used internally for acquisition EBITDA) only returns the list.
 
+#### `forecast_dwc(dwc_f, financials, wc0)`
+
+Hold non-cash working capital at its anchor share of revenue. `dwc_f[0]` is the year-0 change and is not added to the anchor, because `wc0` is already the balance at the end of year 0. With `k` the last explicit index, `WC_k = wc0 + dwc_f[1] + ... + dwc_f[k]`, and each later year is `dwc[i+1] = WC[i] * (revenue[i+1] / revenue[i] - 1)`. When revenue is zero or missing, that year's dwc is 0 and the balance is held. A list that already covers every year is kept. Run this before `forecast_capex`: method 1 reads the stored dwc. The caller's dict is not modified.
+
 #### `forecast_capex(capex_f, financials, method=None, lam=0, inflation=0.02)`
 
 Extend a partial capex forecast. `method=None` uses method 1 when revenue is non-zero at the last supplied depreciation year and at the terminal year, and method 2 otherwise.
@@ -329,7 +333,7 @@ Forecast stock-based compensation as a fraction of EBITDA. Partial forecasts are
 
 #### `load_financials(financials)`
 
-Copy the `financials` dict, overlay any series stored by `forecast_*`, and convert that into `self.fin` (date-indexed DataFrame). Initialize `MnA` / `buybacks` / `cashBS`, copy year-0 cash into `cashBS` and `self.cash0`, and run the datacheck. Call after `forecast_*`, unless `financials` was passed to `__init__`. Later capital-action calls are recorded and replayed from this loaded snapshot in a fixed order: free cash flow, acquisitions, disposals, debt target, then one distribution method.
+Copy the `financials` dict, overlay any series stored by `forecast_*`, and convert that into `self.fin` (date-indexed DataFrame). Initialize `MnA` / `buybacks` / `cashBS`, copy year-0 cash into `cashBS` and `self.cash0`, and run the datacheck. Call it after the last `forecast_*` call, even when `financials` was passed to the constructor: that is the only step that puts the stored forecasts into the model. You can skip it only when no `forecast_*` method runs and `financials` went to the constructor. It also clears recorded capital actions, so it has to come before `fcf_from_ebitda` and every `fcf_to_*` call. Later capital-action calls are recorded and replayed from this loaded snapshot in a fixed order: free cash flow, acquisitions, disposals, debt target, then one distribution method.
 
 ### Build free cash flow
 

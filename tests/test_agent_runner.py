@@ -5,7 +5,7 @@ import pandas as pd
 import pytest
 
 from finagle.agent.compile import compile_case, normalize_assumed_paths
-from finagle.agent.runner import run_case, sanity_flags
+from finagle.agent.runner import notebook_code, run_case, sanity_flags
 
 
 def _exec_notebook(code):
@@ -659,6 +659,24 @@ def _capex_case(revenue=None, margin=False, explicit_ebitda=False, sales_growth=
         'debt': {'mode': leaf('hold')},
         'distribution': {'mode': leaf('none')},
     }
+
+
+def test_revenue_mode_compiles_forecast_dwc_before_capex():
+    case = _capex_case(revenue=100, margin=True)
+    case['baseline']['wc'] = leaf(15)
+    case['baseline']['dwc'] = leaf(2)
+    case['forecast']['dwc'] = {'mode': leaf('revenue')}
+    compiled = compile_case(case)
+    methods = [step['method'] for step in compiled['steps']]
+    assert methods[:4] == [
+        'forecast_ebitda', 'forecast_dwc', 'forecast_sbc', 'forecast_capex',
+    ]
+    step = next(item for item in compiled['steps'] if item['method'] == 'forecast_dwc')
+    assert step['args'] == {'dwc_f': [2], 'wc0': 15}
+    assert step['pass_financials'] is True
+    code = notebook_code(compiled, compiled['steps'])
+    assert 'co.forecast_dwc(' in code
+    assert code.index('forecast_dwc') < code.index('forecast_capex')
 
 
 def test_compiler_uses_capex_method_1_when_revenue_is_forecast():

@@ -12,9 +12,12 @@ from finagle.sec import (
     FACTS_URL,
     SUBMISSIONS_URL,
     TICKER_URL,
+    _best,
+    _cash,
     _cik_for_ticker,
     _first,
     _get_json,
+    _present,
     baseline_from_facts,
     last_10k,
 )
@@ -22,7 +25,8 @@ from finagle.sec import (
 _SHARE_TAG = 'EntityCommonStockSharesOutstanding'
 # Cover-page share counts are dated after the fiscal period, often near the filing.
 _COVER_WINDOW_DAYS = 150
-_NOT_IN_10K = ['dwc', 'nol', 'noa', 're', 'rd', 't', 'gt', 'roict', 'price', 'dividend']
+_NOT_IN_10K = ['nol', 'noa', 're', 'rd', 't', 'gt', 'roict', 'price', 'dividend']
+_CURRENT_DEBT = ('LongTermDebtCurrent', 'ShortTermBorrowings', 'CommercialPaper')
 
 
 def get_10k_baseline(ticker, user_agent, scale=1_000_000):
@@ -41,6 +45,7 @@ def get_10k_baseline(ticker, user_agent, scale=1_000_000):
     facts = _get_json(FACTS_URL.format(cik=cik), user_agent)
     shares = shares_from_facts(facts, period_end, scale=scale)
     _add_gross_margin(leaves, facts, period_end, scale)
+    _add_working_capital(leaves, facts, period_end, scale)
     return _result(ticker, period_end, scale, leaves, shares)
 
 
@@ -82,9 +87,107 @@ def sec_baseline(ticker, user_agent, period_end=None, scale=1_000_000):
         leaves['date'].pop('note', None)
     shares = shares_from_facts(facts, period_end, scale=scale)
     _add_gross_margin(leaves, facts, period_end, scale)
+    _add_working_capital(leaves, facts, period_end, scale)
     result = _result(ticker, period_end, scale, leaves, shares)
     result['latest_period_end'] = latest
     return result
+
+
+def _add_working_capital(leaves, facts, period_end, scale):
+    '''Non-cash working capital, and the change from the prior 10-K.
+
+    WC is current assets minus cash and short-term investments, minus
+    current liabilities net of current debt. Year-0 dwc is that balance
+    minus the same balance 350 to 380 days earlier. A missing prior year
+    leaves dwc unset.
+    '''
+    if not period_end or not scale:
+        return
+    usgaap = (facts or {}).get('facts', {}).get('us-gaap', {})
+    current = _working_capital(usgaap, period_end, scale)
+    if current is None:
+        return
+    wc, tags = current
+    leaves['wc'] = _wc_leaf(
+        wc, tags, period_end,
+        'Non-cash working capital: current assets minus cash and short-term '
+        'investments, minus current liabilities net of current debt.',
+    )
+    prior_end = _prior_instant(usgaap, period_end)
+    if prior_end is None:
+        return
+    prior = _working_capital(usgaap, prior_end, scale)
+    if prior is None:
+        return
+    prior_wc, prior_tags = prior
+    leaves['dwc'] = _wc_leaf(
+        wc - prior_wc,
+        '%s minus %s' % (tags, prior_tags),
+        period_end,
+        'Year-0 working capital minus the prior-year balance at %s.' % prior_end,
+    )
+
+
+def _wc_leaf(value, evidence, period_end, note):
+    return {
+        'value': value,
+        'source': '10k',
+        'evidence': evidence,
+        'period_end': period_end,
+        'basis': 'fiscal_year',
+        'currency': 'USD',
+        'note': note,
+    }
+
+
+def _working_capital(usgaap, period_end, scale):
+    assets = _best(usgaap, 'AssetsCurrent', period_end, 'instant')
+    liabilities = _best(usgaap, 'LiabilitiesCurrent', period_end, 'instant')
+    if assets is None or liabilities is None:
+        return None
+    cash = _cash(usgaap, period_end)
+    if cash.get('raw') is None:
+        return None
+    debt, debt_tags = _current_debt(usgaap, period_end)
+    raw = assets['val'] - cash['raw'] - (liabilities['val'] - debt)
+    cash_tags = cash.get('tags') or 'cash'
+    debt_label = debt_tags or '0'
+    tags = 'AssetsCurrent - (%s) - (LiabilitiesCurrent - %s)' % (cash_tags, debt_label)
+    return raw / scale, tags
+
+
+def _current_debt(usgaap, period_end):
+    current = _best(usgaap, 'DebtCurrent', period_end, 'instant')
+    if current is not None:
+        return current['val'], current['tag']
+    pieces = _present(usgaap, _CURRENT_DEBT, period_end)
+    if not pieces:
+        return 0.0, ''
+    return sum(piece['val'] for piece in pieces), ', '.join(piece['tag'] for piece in pieces)
+
+
+def _prior_instant(usgaap, period_end):
+    '''The AssetsCurrent 10-K instant 350 to 380 days before period_end.'''
+    try:
+        end = datetime.strptime(period_end, '%Y-%m-%d')
+    except (TypeError, ValueError):
+        return None
+    concept = (usgaap or {}).get('AssetsCurrent') or {}
+    found = []
+    for fact in concept.get('units', {}).get('USD', []):
+        if fact.get('form') != '10-K' or fact.get('fp') != 'FY' or fact.get('start'):
+            continue
+        text = fact.get('end')
+        try:
+            fact_end = datetime.strptime(text, '%Y-%m-%d')
+        except (TypeError, ValueError):
+            continue
+        days = (end - fact_end).days
+        if 350 <= days <= 380:
+            found.append(text)
+    if not found:
+        return None
+    return min(set(found), key=lambda text: abs((end - datetime.strptime(text, '%Y-%m-%d')).days - 365))
 
 
 def _add_gross_margin(leaves, facts, period_end, scale):

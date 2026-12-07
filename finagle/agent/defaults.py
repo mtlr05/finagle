@@ -277,8 +277,17 @@ def _unstated_policies(case, baseline, forecast, rates, distribution, filled):
                  ['baseline.interest', 'baseline.debt'], filled)
     dwc = forecast.setdefault('dwc', {})
     if _missing(dwc.get('mode')):
-        _put(dwc, 'mode', 'forecast.dwc.mode', 'zero',
-             'No working-capital change was stated.', [], filled)
+        wc = _number(_val(baseline.get('wc')))
+        if wc is not None:
+            _put(dwc, 'mode', 'forecast.dwc.mode', 'revenue',
+                 'Working capital held at its year-0 share of revenue.',
+                 ['baseline.wc'], filled)
+        else:
+            _put(dwc, 'mode', 'forecast.dwc.mode', 'zero',
+                 'Year-0 working capital could not be loaded.', [], filled)
+    if _missing(baseline.get('dwc')):
+        _put(baseline, 'dwc', 'baseline.dwc', 0,
+             'No year-0 change in working capital was stated.', [], filled)
     if _missing(distribution.get('mode')):
         _put(distribution, 'mode', 'distribution.mode', 'none',
              'No distribution was stated.', [], filled)

@@ -63,6 +63,7 @@ _DISTRIBUTION_STUBS = (
 _ARG_ORDER = {
     'forecast_ebitda': ('ebitda_ttm', 'gf', 'me', 'mc', 'gsnext'),
     'forecast_capex': ('capex_f', 'method', 'lam', 'inflation'),
+    'forecast_dwc': ('dwc_f', 'wc0'),
     'forecast_sbc': ('sbc_f', 'sbc_rate_t'),
     'fcf_from_earnings': ('payout', 'gf', 'ROE'),
     'fcf_to_debt': ('leverage', 'year_d'),
@@ -354,6 +355,14 @@ def _forecast_lines(executed, ebitda_step, margin):
         lines.append('# gsnext = 0.10')
         lines.append(
             '# co.forecast_ebitda(ebitda_ttm, gf, financials, me=me, mc=mc, gsnext=gsnext)'
+        )
+    lines.append('')
+    dwc = _first(executed, 'forecast_dwc')
+    if dwc:
+        lines.append(_call_line(dwc))
+    else:
+        lines.append(
+            "# co.forecast_dwc(dwc_f=financials['dwc'], financials=financials, wc0=0)"
         )
     lines.append('')
     sbc = _first(executed, 'forecast_sbc')

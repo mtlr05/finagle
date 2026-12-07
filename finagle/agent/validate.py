@@ -116,6 +116,8 @@ def _check_ebitda(case, errors, warnings, missing):
     _read(case, errors, missing, False, 'baseline', 'ebitda_definition')
     _read(case, errors, missing, False, 'baseline', 'revenue')
     _read(case, errors, missing, False, 'baseline', 'gross_margin')
+    _read(case, errors, missing, False, 'baseline', 'wc')
+    _read(case, errors, missing, False, 'baseline', 'dwc')
     _read(case, errors, missing, True, 'forecast', 'ebitda_basis')
     _read_acquisition_disclosure(case, errors, missing)
     _read(case, errors, missing, False, 'forecast', 'ebitda_growth')
@@ -266,12 +268,26 @@ def _check_ebitda_forecast(data, year, errors, warnings, missing):
     dwc = forecast.get('dwc') or {}
     mode = dwc.get('mode')
     if mode is not None and mode not in DWC_MODES:
-        errors.append('forecast.dwc.mode must be zero or path')
+        errors.append('forecast.dwc.mode must be zero, path, or revenue')
     if mode == 'path':
         if dwc.get('values') is None:
             missing.append('forecast.dwc.values')
         else:
             _check_length('forecast.dwc.values', dwc.get('values'), year, errors, exact=True)
+    if mode == 'revenue':
+        baseline = data.get('baseline') or {}
+        if not _is_number(baseline.get('wc')):
+            missing.append('baseline.wc')
+        values = dwc.get('values')
+        if values is None:
+            if not _is_number(baseline.get('dwc')):
+                missing.append('baseline.dwc')
+        else:
+            items = values if isinstance(values, list) else [values]
+            if any(not _is_number(item) for item in items):
+                errors.append('forecast.dwc.values must be numbers')
+            else:
+                _check_length('forecast.dwc.values', values, year, errors, exact=False)
 
 
 def _read_margin_block(case, errors, missing):
