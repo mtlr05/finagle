@@ -3,6 +3,7 @@ import pytest
 import pandas as pd
 import os
 import copy
+import math
 
 def test_value():
     #Sample Problem 2
@@ -361,12 +362,12 @@ def _read_log(ticker):
         return handle.read()
 
 
-def test_method_1_solves_terminal_capex_and_rounds_trip_depreciation():
+def test_method_2_solves_terminal_capex_and_rounds_trip_depreciation():
     year = 4
     financials = _statements(year)
     snapshot = copy.deepcopy(financials)
     company = _capex_model('M1', year)
-    capex = company.forecast_capex(financials['capex'], financials)
+    capex = company.forecast_capex(financials['capex'], financials, method=2)
     assert financials == snapshot
 
     C = 0.02 / 0.20 * (1 - 0.25)
@@ -389,12 +390,12 @@ def test_method_1_solves_terminal_capex_and_rounds_trip_depreciation():
     os.remove('M1.log')
 
 
-def test_method_2_holds_the_capex_to_ebitda_ratio_when_asked():
+def test_method_3_holds_the_capex_to_ebitda_ratio_when_asked():
     year = 4
     financials = _statements(year)
     financials['capex'] = [20, 22]
     company = _capex_model('M2', year)
-    capex = company.forecast_capex(financials['capex'], financials, method=2)
+    capex = company.forecast_capex(financials['capex'], financials, method=3)
     ebitda = financials['ebitda']
     assert capex[0:2] == [20, 22]
     for i in range(2, year + 1):
@@ -402,7 +403,7 @@ def test_method_2_holds_the_capex_to_ebitda_ratio_when_asked():
     os.remove('M2.log')
 
 
-def test_capex_method_defaults_from_revenue():
+def test_capex_method_defaults_to_convergence_with_and_without_revenue():
     year = 4
     with_revenue = _statements(year)
     company = _capex_model('DEF1', year)
@@ -410,32 +411,31 @@ def test_capex_method_defaults_from_revenue():
     explicit = _capex_model('DEF1B', year).forecast_capex(
         with_revenue['capex'], with_revenue, method=1)
     assert default == pytest.approx(explicit)
+    assert company._da_bridge == 'growth'
 
     bare = _statements(year)
     bare['revenue'] = [0]
-    bare['ebitda'] = [100, 110, 121, 133.1, 146.41]
     bare['capex'] = [40, 46]
     company = _capex_model('DEF2', year)
     company.forecast_ebitda(100, [0.1], bare)
     capex = company.forecast_capex(bare['capex'], bare)
-    ebitda = company._forecasts['ebitda']
+    explicit = _capex_model('DEF2B', year)
+    explicit.forecast_ebitda(100, [0.1], bare)
+    assert capex == pytest.approx(explicit.forecast_capex(bare['capex'], bare, method=1))
     assert capex[0:2] == [40, 46]
-    for i in range(2, year + 1):
-        assert capex[i] == pytest.approx(46 / ebitda[1] * ebitda[i])
-    os.remove('DEF1.log')
-    os.remove('DEF1B.log')
-    os.remove('DEF2.log')
+    for name in ('DEF1', 'DEF1B', 'DEF2', 'DEF2B'):
+        os.remove(name + '.log')
 
 
-def test_method_1_without_revenue_does_not_store_capex():
+def test_method_2_without_revenue_does_not_store_capex():
     year = 4
     financials = _statements(year)
     financials['revenue'] = [0]
     company = _capex_model('NOREV', year)
     company.forecast_ebitda(100, [0.1], financials)
-    assert company.forecast_capex(financials['capex'], financials, method=1) is None
+    assert company.forecast_capex(financials['capex'], financials, method=2) is None
     assert 'capex' not in company._forecasts
-    assert 'method 1 needs revenue' in _read_log('NOREV')
+    assert 'method 2 needs revenue' in _read_log('NOREV')
     os.remove('NOREV.log')
 
 
@@ -477,7 +477,7 @@ def test_negative_terminal_capex_is_a_warning():
     financials['dwc'] = [0, 0, 80]
     financials['capex'] = [5]
     company = _capex_model('NEGC', year)
-    capex = company.forecast_capex(financials['capex'], financials, method=1)
+    capex = company.forecast_capex(financials['capex'], financials, method=2)
     assert capex[-1] < 0
     assert 'negative capex in terminal year' in _read_log('NEGC')
     os.remove('NEGC.log')
@@ -488,12 +488,12 @@ def test_terminal_sbc_uses_the_stored_forecast():
     financials = _statements(year)
     financials['sbc'] = [5]
     first = _capex_model('SBC1', year)
-    projected = first.forecast_capex(financials['capex'], financials, method=1)
+    projected = first.forecast_capex(financials['capex'], financials, method=2)
     assert 'forecast_sbc has not run' in _read_log('SBC1')
 
     second = _capex_model('SBC2', year)
     second.forecast_sbc(financials['sbc'], financials, sbc_rate_t=0.2)
-    stated = second.forecast_capex(financials['capex'], financials, method=1)
+    stated = second.forecast_capex(financials['capex'], financials, method=2)
     assert projected[-1] != pytest.approx(stated[-1])
     assert 'forecast_sbc has not run' not in _read_log('SBC2')
     os.remove('SBC1.log')
@@ -510,11 +510,12 @@ def _bradley_jarrell_capex(financials, year, gt, roict, t, lam, inflation):
 def test_lam_zero_matches_the_current_capex_including_the_default_inflation():
     year = 4
     financials = _statements(year)
-    plain = _capex_model('LAM0A', year).forecast_capex(financials['capex'], financials)
+    plain = _capex_model('LAM0A', year).forecast_capex(
+        financials['capex'], financials, method=2)
     with_inflation = _capex_model('LAM0B', year).forecast_capex(
-        financials['capex'], financials, lam=0, inflation=0.05)
+        financials['capex'], financials, method=2, lam=0, inflation=0.05)
     default_inflation = _capex_model('LAM0C', year).forecast_capex(
-        financials['capex'], financials, lam=0)
+        financials['capex'], financials, method=2, lam=0)
     assert with_inflation == pytest.approx(plain)
     assert default_inflation == pytest.approx(plain)
     os.remove('LAM0A.log')
@@ -527,14 +528,15 @@ def test_lam_one_is_the_bradley_jarrell_rate_and_defaults_inflation_to_two_perce
     gt, roict, t = 0.04, 0.20, 0.25
     financials = _statements(year)
     company = _capex_model('BJ1', year, gt=gt, roict=roict, t=t)
-    capex = company.forecast_capex(financials['capex'], financials, lam=1, inflation=0.03)
+    capex = company.forecast_capex(
+        financials['capex'], financials, method=2, lam=1, inflation=0.03)
     expected = _bradley_jarrell_capex(financials, year, gt, roict, t, 1, 0.03)
     assert capex[-1] == pytest.approx(expected)
 
     implied = _capex_model('BJ0', year, gt=gt, roict=roict, t=t)
-    at_default = implied.forecast_capex(financials['capex'], financials, lam=1)
+    at_default = implied.forecast_capex(financials['capex'], financials, method=2, lam=1)
     at_two = _capex_model('BJ2', year, gt=gt, roict=roict, t=t).forecast_capex(
-        financials['capex'], financials, lam=1, inflation=0.02)
+        financials['capex'], financials, method=2, lam=1, inflation=0.02)
     assert at_default[-1] == pytest.approx(at_two[-1])
     assert at_default[-1] != pytest.approx(capex[-1])
     os.remove('BJ1.log')
@@ -542,13 +544,13 @@ def test_lam_one_is_the_bradley_jarrell_rate_and_defaults_inflation_to_two_perce
     os.remove('BJ2.log')
 
 
-def test_terminal_depreciation_matches_method_1_when_lam_is_not_zero():
+def test_terminal_depreciation_matches_method_2_when_lam_is_not_zero():
     year = 4
     gt, roict, t, lam, inflation = 0.04, 0.20, 0.25, 0.5, 0.03
     financials = _statements(year)
     company = _capex_model('DAT', year, gt=gt, roict=roict, t=t)
     company.forecast_capex(
-        financials['capex'], financials, lam=lam, inflation=inflation)
+        financials['capex'], financials, method=2, lam=lam, inflation=inflation)
     company.load_financials(financials.copy())
     company.fcf_from_ebitda()
     da_t = 12 / 220 * financials['revenue'][year]
@@ -556,15 +558,15 @@ def test_terminal_depreciation_matches_method_1_when_lam_is_not_zero():
     os.remove('DAT.log')
 
 
-def test_method_2_changes_terminal_depreciation_and_not_the_capex_path():
+def test_method_3_changes_terminal_depreciation_and_not_the_capex_path():
     year = 4
     financials = _statements(year)
     financials['capex'] = [20, 22]
     plain = _capex_model('M2A', year, gt=0.04)
     passed = _capex_model('M2B', year, gt=0.04)
-    capex_plain = plain.forecast_capex(financials['capex'], financials, method=2, lam=0)
+    capex_plain = plain.forecast_capex(financials['capex'], financials, method=3, lam=0)
     capex_passed = passed.forecast_capex(
-        financials['capex'], financials, method=2, lam=1, inflation=0.03)
+        financials['capex'], financials, method=3, lam=1, inflation=0.03)
     assert capex_passed == pytest.approx(capex_plain)
     for company in (plain, passed):
         company.load_financials(copy.deepcopy(financials))
@@ -617,12 +619,12 @@ def test_forecast_dwc_keeps_a_full_list():
     os.remove('DWCF.log')
 
 
-def test_method_1_terminal_capex_uses_the_forecast_dwc():
+def test_method_2_terminal_capex_uses_the_forecast_dwc():
     year = 4
     financials = _statements(year)
     company = _capex_model('DWCC', year)
     dwc = company.forecast_dwc([2], financials, 40)
-    capex = company.forecast_capex(financials['capex'], financials, method=1)
+    capex = company.forecast_capex(financials['capex'], financials, method=2)
     C = 0.02 / 0.20 * (1 - 0.25)
     da_t = 12 / 220 * 280
     capex_t = da_t * (1 - C) - dwc[year] + C * (140 - 5)
@@ -636,7 +638,123 @@ def test_forecast_dwc_warns_when_it_runs_after_forecast_capex():
     year = 4
     financials = _statements(year)
     company = _capex_model('DWCO', year)
-    company.forecast_capex(financials['capex'], financials, method=1)
+    company.forecast_capex(financials['capex'], financials, method=2)
     company.forecast_dwc([2], financials, 40)
     assert 'rerun forecast_capex' in _read_log('DWCO')
     os.remove('DWCO.log')
+
+
+def _log_growth(series):
+    return [math.log(series[i + 1] / series[i]) for i in range(len(series) - 1)]
+
+
+def test_method_1_solves_the_convergence_identity_and_fades_capex_and_depreciation():
+    year, N = 4, 15
+    financials = _statements(year)
+    snapshot = copy.deepcopy(financials)
+    company = _capex_model('CONV', year)
+    capex = company.forecast_capex(financials['capex'], financials, method=1, N=N)
+    assert financials == snapshot
+
+    gt = 0.02
+    C = gt / 0.20 * (1 - 0.25)
+    f = (1 - (1 + gt) ** -N) / (N * gt)
+    E = 140 - 5
+    capex_t = (C * E - 1) / (1 - f * (1 - C))
+    da_t = f * capex_t
+    assert capex[0] == 20
+    assert capex[-1] == pytest.approx(capex_t)
+    assert capex_t + 1 - da_t == pytest.approx(C * (E - da_t))
+
+    base = math.log1p(gt)
+    a = (math.log(capex_t / 20) - year * base) / ((year + 1) / 2)
+    growth = _log_growth(capex)
+    for i in range(year):
+        assert growth[i] == pytest.approx(base + a * (year - i) / year)
+    assert growth[-1] == pytest.approx(base + a / year)
+
+    company.load_financials(financials.copy())
+    company.fcf_from_ebitda()
+    da = list(company.fin['da'])
+    assert da[0] == pytest.approx(10)
+    assert da[1] == pytest.approx(12)
+    assert da[-1] == pytest.approx(da_t)
+    n = year - 1
+    a_da = (math.log(da_t / 12) - n * base) / ((n + 1) / 2)
+    growth = _log_growth(da[1:])
+    for j, i in enumerate(range(1, year)):
+        assert growth[j] == pytest.approx(base + a_da * (year - i) / n)
+    os.remove('CONV.log')
+
+
+def test_method_1_at_zero_growth_sets_depreciation_equal_to_capex():
+    year = 4
+    financials = _statements(year)
+    company = _capex_model('CONV0', year, gt=0)
+    assert company._convergence_ratio(0, 15) == 1.0
+    capex = company.forecast_capex(
+        financials['capex'], financials, method=1, lam=1, inflation=-0.01)
+    C = 0.01 / 0.21 * (1 - 0.25)
+    assert capex[-1] == pytest.approx((C * (140 - 5) - 1) / C)
+    company.load_financials(financials.copy())
+    company.fcf_from_ebitda()
+    assert company.fin['da'].iloc[-1] == pytest.approx(capex[-1])
+    os.remove('CONV0.log')
+
+
+@pytest.mark.parametrize('gt, lam, inflation', [(0, 0, 0.02), (0.01, 1, 0.03)])
+def test_explicit_method_1_errors_when_the_reinvestment_ratio_is_not_positive(gt, lam, inflation):
+    year = 4
+    financials = _statements(year)
+    company = _capex_model('CNEG', year, gt=gt)
+    assert company.forecast_capex(
+        financials['capex'], financials, method=1, lam=lam, inflation=inflation) is None
+    assert 'capex' not in company._forecasts
+    assert company._da_bridge is None
+    text = _read_log('CNEG')
+    assert 'ERROR:forecast_capex method 1 needs a positive reinvestment ratio' in text
+    assert 'Use method=2' in text
+    os.remove('CNEG.log')
+
+
+def test_default_method_falls_back_when_the_reinvestment_ratio_is_not_positive():
+    year = 4
+    financials = _statements(year)
+    company = _capex_model('CFB2', year, gt=0)
+    default = company.forecast_capex(financials['capex'], financials, lam=0)
+    explicit = _capex_model('CFB2B', year, gt=0).forecast_capex(
+        financials['capex'], financials, method=2, lam=0)
+    assert default == pytest.approx(explicit)
+    assert company._da_bridge is None
+    assert 'Falling back to method 2' in _read_log('CFB2')
+
+    bare = _statements(year)
+    bare['revenue'] = [0]
+    bare['capex'] = [40, 46]
+    company = _capex_model('CFB3', year, gt=0)
+    company.forecast_ebitda(100, [0.1], bare)
+    default = company.forecast_capex(bare['capex'], bare, lam=0)
+    explicit = _capex_model('CFB3B', year, gt=0)
+    explicit.forecast_ebitda(100, [0.1], bare)
+    assert default == pytest.approx(explicit.forecast_capex(bare['capex'], bare, method=3, lam=0))
+    assert company._da_bridge is None
+    assert 'Falling back to method 3' in _read_log('CFB3')
+    for name in ('CFB2', 'CFB2B', 'CFB3', 'CFB3B'):
+        os.remove(name + '.log')
+
+
+@pytest.mark.parametrize('method, capex', [
+    (1, [20]), (2, [20]), (3, [20]), (None, [20, 21, 22, 23, 24]),
+])
+def test_zero_growth_with_positive_lam_warns_for_every_method(method, capex):
+    year = 4
+    financials = _statements(year)
+    company = _capex_model('GT0L', year, gt=0)
+    company.forecast_capex(capex, financials, method=method, lam=0.5, inflation=0.02)
+    assert 'WARNING:gt is 0 with lam 0.5' in _read_log('GT0L')
+    os.remove('GT0L.log')
+
+    quiet = _capex_model('GT0Q', year, gt=0)
+    quiet.forecast_capex(capex, financials, method=2, lam=0)
+    assert 'gt is 0 with lam' not in _read_log('GT0Q')
+    os.remove('GT0Q.log')

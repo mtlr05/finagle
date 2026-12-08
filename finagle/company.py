@@ -82,6 +82,10 @@ class company:
         calculating depreciation and, with forecast_capex, terminal capex.
         The reinvestment rate is (gt - lam * inflation) / (roict - lam * inflation).
         lam of 0 is gt/roict. lam of 1 is the Bradley-Jarrell rate.
+        forecast_capex method 1 sets terminal depreciation to
+        capex * (1 - (1 + gt)**-N) / (N * gt), method 2 to the last
+        depreciation-to-revenue ratio, and method 3 holds capex at the last
+        capex-to-EBITDA ratio.
         year (int): final forecast year. Year before the terminal year.
         fcfe (list,None): free cash flow to equity
         fcff (list,None): free cash flow to firm
@@ -141,6 +145,8 @@ class company:
         self.roict = roict
         # lam, inflation. lam of 0 leaves the reinvestment rate at gt/roict.
         self._reinvest = (0.0, 0.02)
+        # 'growth' when forecast_capex method 1 set terminal depreciation
+        self._da_bridge = None
         self.shares = shares
         self.price = price
         self.year = year
@@ -618,29 +624,41 @@ class company:
                 'so net investment is negative')
         return (self.gt - offset) / denom * (1 - self.t)
 
-    def forecast_capex(self, capex_f, financials, method=None, lam=0, inflation=0.02):
+    def forecast_capex(self, capex_f, financials, method=None, lam=0, inflation=0.02, N=15):
         '''creates a capital expenditures (capex) forecast and stores it on
         the instance.
 
         A list that already covers every year is left as given. Otherwise
-        ``method`` 1 is the default when revenue is non-zero at the last
-        supplied depreciation year and at the terminal year. It sets terminal
-        depreciation from that revenue ratio, solves terminal capex from the
-        ROIC identity, and bridges the open years with revenue. ``method`` 2
-        holds the last capex-to-EBITDA ratio. The caller's dictionary is not
-        modified.
+        ``method`` 1, the default, is capex convergence. Terminal depreciation
+        is ``f * capex_t`` with ``f = (1 - (1 + gt)**-N) / (N * gt)``, and 1 when
+        ``gt`` is 0: straight-line lives of ``N`` years on capex that grew at
+        ``gt``. With the ROIC identity this gives
+        ``capex_t = (C * E - dwc_t) / (1 - f * (1 - C))``, where ``E`` is terminal
+        EBITDA minus SBC. Capex and depreciation are bridged with log growth
+        that fades linearly to ``gt``. Method 1 needs ``C`` above 0. An explicit
+        ``method=1`` logs an error otherwise; the default falls back to method
+        2, or to method 3 when revenue cannot anchor depreciation.
 
-        The identity uses ``b = (gt - lam * inflation) / (roict - lam * inflation)``.
-        ``lam`` of 0, the default, is ``gt / roict`` and ignores inflation.
-        ``lam`` of 1 is the Bradley-Jarrell rate. ``inflation`` defaults to 0.02.
-        The same pair is stored for the terminal depreciation plug.
+        ``method`` 2 sets terminal depreciation from the last
+        depreciation-to-revenue ratio, solves terminal capex from the ROIC
+        identity, and bridges the open years with revenue. It needs revenue
+        that is non-zero at the last supplied depreciation year and at the
+        terminal year. ``method`` 3 holds the last capex-to-EBITDA ratio. The
+        caller's dictionary is not modified.
+
+        The identity uses ``b = (gt - lam * inflation) / (roict - lam * inflation)``
+        and ``C = b * (1 - t)``. ``lam`` of 0, the default, is ``gt / roict`` and
+        ignores inflation. ``lam`` of 1 is the Bradley-Jarrell rate.
+        ``inflation`` defaults to 0.02. The same pair is stored for the
+        terminal depreciation plug.
 
         Args:
             capex_f:
             financials:
-            method: 1, 2, or None for the default above
+            method: 1, 2, 3, or None for method 1 with the fallback above
             lam: inflation pass-through, from 0 to 1
             inflation: expected inflation, as a decimal
+            N: straight-line asset life in years for method 1
 
         Returns:
             capex:
@@ -655,7 +673,20 @@ class company:
             self.log.error(
                 'forecast_capex lam must be from 0 to 1 and inflation must be a finite number')
             return None
+        try:
+            N = float(N)
+        except (TypeError, ValueError):
+            self.log.error('forecast_capex N must be a number')
+            return None
+        if not np.isfinite(N) or N < 1:
+            self.log.error('forecast_capex N must be a finite number of at least 1')
+            return None
         self._reinvest = (lam, inflation)
+        self._da_bridge = None
+        if self.gt == 0 and lam > 0:
+            self.log.warning(
+                'gt is 0 with lam %g, so the reinvestment ratio is negative '
+                '(net investment below zero); check gt and lam' % lam)
 
         _values, length = self._prefixed_series(capex_f)
         if length <= 0:
@@ -664,27 +695,148 @@ class company:
         if length >= self.year + 1:
             return self._forecast_capex_at_ebitda_ratio(capex_f, financials)
 
+        explicit = method is not None
         if method is None:
-            method = 1 if self._revenue_anchor_usable(financials) else 2
+            method = 1
         else:
             try:
                 method = int(method)
             except (TypeError, ValueError):
-                self.log.error('forecast_capex method must be 1 or 2')
+                self.log.error('forecast_capex method must be 1, 2, or 3')
                 return None
 
         if method == 1:
+            return self._forecast_capex_convergence(
+                capex_f, financials, N=N, explicit=explicit)
+        if method == 2:
             if not self._revenue_anchor_usable(financials):
                 self.log.error(
-                    'forecast_capex method 1 needs revenue that is non-zero '
+                    'forecast_capex method 2 needs revenue that is non-zero '
                     'at the last supplied depreciation year and at the terminal year')
                 return None
             return self._forecast_capex_from_revenue(
                 capex_f, financials, lam=lam, inflation=inflation)
-        if method == 2:
+        if method == 3:
             return self._forecast_capex_at_ebitda_ratio(capex_f, financials)
-        self.log.error('forecast_capex method must be 1 or 2')
+        self.log.error('forecast_capex method must be 1, 2, or 3')
         return None
+
+    def _convergence_ratio(self, g, N):
+        '''Depreciation over capex for straight-line lives of N years and capex growing at g.'''
+        if abs(g) < 1e-12:
+            return 1.0
+        return (1 - (1 + g) ** (-N)) / (N * g)
+
+    def _growth_fade_bridge(self, start_value, end_value, start, end):
+        '''Open values between ``start`` and ``end`` whose log growth fades linearly to gt.
+
+        With ``n = end - start``, the log growth into year ``i + 1`` is
+        ``ln(1 + gt) + a * (end - i) / n``, and ``a`` is set so the path
+        reaches ``end_value``. The endpoints are not included. Returns None
+        when either endpoint is not positive, so the caller can choose a
+        fallback.
+        '''
+        n = end - start
+        try:
+            start_value = float(start_value)
+            end_value = float(end_value)
+        except (TypeError, ValueError):
+            return None
+        if (n < 1 or not np.isfinite(start_value) or not np.isfinite(end_value)
+                or start_value <= 0 or end_value <= 0 or self.gt <= -1):
+            return None
+        base = np.log1p(self.gt)
+        a = (np.log(end_value / start_value) - n * base) / ((n + 1) / 2.0)
+        level = np.log(start_value)
+        out = []
+        for i in range(start, end - 1):
+            level += base + a * (end - i) / n
+            out.append(float(np.exp(level)))
+        return out
+
+    def _forecast_capex_convergence(self, capex_f, financials, N=15, explicit=True):
+        '''Terminal capex and depreciation from the ROIC identity and the convergence ratio.
+
+        ``explicit`` is False when ``forecast_capex`` chose method 1 by
+        default, which lets a reinvestment ratio at or below 0 fall back to
+        method 2 or 3 instead of failing.
+        '''
+        values, length = self._prefixed_series(capex_f)
+        capex = list(values[:length])
+        ebitda = list(self._ebitda_series(financials))
+        if len(ebitda) <= self.year:
+            self.log.error('forecast_capex method 1 needs EBITDA through the terminal year')
+            return None
+        sbc_t = self._terminal_sbc(financials, ebitda)
+        dwc = self._lookup_series(financials, 'dwc')
+        if sbc_t is None or dwc is None or len(dwc) <= self.year:
+            self.log.error(
+                'forecast_capex method 1 needs terminal stock-based compensation and working capital')
+            return None
+
+        C = self._reinvestment_ratio()
+        if C is None:
+            return None
+        if C <= 0:
+            lam, inflation = self._reinvest
+            message = (
+                'forecast_capex method 1 needs a positive reinvestment ratio; gt (%g) is at or '
+                'below lam * inflation (%g). Use method=2 to anchor depreciation to revenue.'
+                % (self.gt, lam * inflation))
+            if explicit:
+                self.log.error(message)
+                return None
+            if self._revenue_anchor_usable(financials):
+                self.log.warning(message + ' Falling back to method 2.')
+                return self._forecast_capex_from_revenue(
+                    capex_f, financials, lam=lam, inflation=inflation)
+            self.log.warning(
+                message + ' Falling back to method 3 because revenue cannot anchor depreciation.')
+            return self._forecast_capex_at_ebitda_ratio(capex_f, financials)
+        if C >= 1:
+            self.log.warning(
+                'terminal reinvestment ratio is at least 1, so the depreciation plug is unstable; check roict and growth')
+
+        f = self._convergence_ratio(self.gt, N)
+        denom = 1 - f * (1 - C)
+        if not np.isfinite(denom) or abs(denom) < 1e-12:
+            self.log.error(
+                'forecast_capex method 1 denominator 1 - f * (1 - C) is zero; check N, gt, and roict')
+            return None
+        ebitda_ex_sbc = float(ebitda[self.year]) - sbc_t
+        capex_t = (C * ebitda_ex_sbc - float(dwc[self.year])) / denom
+        da_t = f * capex_t
+        if capex_t <= 0:
+            self.log.warning(
+                'negative capex in terminal year, check working capital, roict, and growth assumptions')
+        if da_t >= ebitda_ex_sbc:
+            self.log.warning(
+                'terminal depreciation is at or above EBITDA minus SBC, so terminal EBIT is not positive; '
+                'check N, roict, and growth assumptions')
+
+        k = length - 1
+        filled = self._growth_fade_bridge(capex[k], capex_t, k, self.year)
+        if filled is None:
+            self.log.warning(
+                'capex growth bridge needs positive capex at both ends; bridging with revenue')
+            revenue = self._lookup_series(financials, 'revenue')
+            if self._finite_nonzero(revenue, k) and self._finite_nonzero(revenue, self.year):
+                filled = self._proportional_bridge(
+                    float(capex[k]), capex_t, [float(x) for x in revenue], k, self.year)
+            if filled is None:
+                self.log.warning('capex bridge falls back to a straight time line')
+                step = self.year - k
+                filled = [
+                    float(capex[k]) + (capex_t - float(capex[k])) * (i - k) / step
+                    for i in range(k + 1, self.year)
+                ]
+        capex.extend(filled)
+        capex.append(capex_t)
+
+        self._da_bridge = 'growth'
+        if financials is not None:
+            self._forecasts['capex'] = list(capex)
+        return capex
 
     def _forecast_capex_at_ebitda_ratio(self, capex_f, financials):
         if isinstance(capex_f, list):
@@ -734,7 +886,7 @@ class company:
         revenue = self._lookup_series(financials, 'revenue')
         if len(ebitda) <= self.year or revenue is None or len(revenue) <= self.year:
             self.log.error(
-                'forecast_capex method 1 needs EBITDA and revenue through the terminal year')
+                'forecast_capex method 2 needs EBITDA and revenue through the terminal year')
             return None
         if not self.roict:
             self.log.error('roict is zero; cannot calculate terminal capex')
@@ -746,7 +898,7 @@ class company:
         dwc = self._lookup_series(financials, 'dwc')
         if sbc_t is None or dwc is None or len(dwc) <= self.year:
             self.log.error(
-                'forecast_capex method 1 needs terminal stock-based compensation and working capital')
+                'forecast_capex method 2 needs terminal stock-based compensation and working capital')
             return None
 
         C = self._reinvestment_ratio()
@@ -857,7 +1009,7 @@ class company:
         if 'capex' in self._forecasts:
             self.log.warning(
                 'forecast_dwc ran after forecast_capex; rerun forecast_capex '
-                'so method 1 uses this dwc')
+                'so methods 1 and 2 use this dwc')
 
         dwc = []
         for item in values[:length]:
@@ -1105,9 +1257,12 @@ class company:
     def _fill_depreciation(self, dat):
         '''Fill open depreciation years up to the terminal plug.
 
-        Supplied years stay as given. Open years move with revenue when that
-        forecast is non-zero at the anchor and the terminal year, and with
-        EBITDA otherwise. A flat driver falls back to a straight time line.
+        Supplied years stay as given. After ``forecast_capex`` method 1, open
+        years follow log growth that fades linearly to gt, the same bridge as
+        capex. Otherwise, or when an endpoint is not positive, open years move
+        with revenue when that forecast is non-zero at the anchor and the
+        terminal year, and with EBITDA otherwise. A flat driver falls back to a
+        straight time line.
         '''
         values = np.asarray(self.fin['da'], dtype=float)
         length = int(np.count_nonzero(~np.isnan(values)))
@@ -1126,6 +1281,17 @@ class company:
             out.append(float(dat))
             self.fin['da'] = out
             return
+
+        if getattr(self, '_da_bridge', None) == 'growth':
+            filled = self._growth_fade_bridge(float(values[k]), float(dat), k, self.year)
+            if filled is not None:
+                out = [float(values[i]) for i in range(k + 1)]
+                out.extend(filled)
+                out.append(float(dat))
+                self.fin['da'] = out
+                return
+            self.log.warning(
+                'depreciation growth bridge needs positive endpoints; using the revenue or EBITDA bridge')
 
         revenue = list(self.fin['revenue']) if 'revenue' in self.fin.columns else None
         if self._finite_nonzero(revenue, k) and self._finite_nonzero(revenue, self.year):

@@ -266,9 +266,11 @@ CASE_JSON_SCHEMA = {
                     },
                 },
                 'capex': _leaf_prop(
-                    'Capex from year 0. When revenue is forecast, a short list solves terminal capex '
-                    'from the depreciation-to-revenue ratio and bridges open years with revenue. '
-                    'Otherwise a short list holds the last capex-to-EBITDA ratio.'
+                    'Capex from year 0. A short list solves terminal capex and depreciation from '
+                    'capex convergence over N = 15 years and bridges open years with log growth '
+                    'that fades to gt. When gt is at or below lam * inflation, it falls back to the '
+                    'depreciation-to-revenue ratio, or to the last capex-to-EBITDA ratio without a '
+                    'revenue forecast.'
                 ),
                 'sbc': _leaf_prop('SBC from year 0. A short list is extended toward sbc_rate_terminal.'),
                 'sbc_rate_terminal': _leaf_prop(

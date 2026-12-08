@@ -469,7 +469,8 @@ def test_negative_terminal_depreciation_is_a_warning(tmp_path, monkeypatch):
     case = json.load(open(os.path.join(os.path.dirname(__file__), '..', 'examples', 'article_case.json')))
     case['baseline']['capex']['value'] = 1
     case['baseline']['sbc']['value'] = 0
-    case['forecast']['capex']['value'] = [1]
+    # A stated full path keeps capex near 1, so the depreciation plug goes negative.
+    case['forecast']['capex']['value'] = [1 + 0.1 * i for i in range(11)]
     case['forecast']['ebitda_growth']['value'] = [0]
     case['rates']['gt']['value'] = 0.04
     case['rates']['roict']['value'] = 0.05
@@ -522,7 +523,7 @@ def test_sales_growth_seeds_the_revenue_prefix(tmp_path, monkeypatch):
     methods = [step['method'] for step in compiled['steps']]
     assert 'forecast_sbc' in methods
     capex_step = next(step for step in compiled['steps'] if step['method'] == 'forecast_capex')
-    assert capex_step['args']['method'] == 1
+    assert capex_step['args']['method'] is None
 
     result = run_case(case)
     assert result['ok'], {
@@ -679,31 +680,31 @@ def test_revenue_mode_compiles_forecast_dwc_before_capex():
     assert code.index('forecast_dwc') < code.index('forecast_capex')
 
 
-def test_compiler_uses_capex_method_1_when_revenue_is_forecast():
+def test_compiler_leaves_the_capex_method_to_the_default_when_revenue_is_forecast():
     compiled = compile_case(_capex_case(revenue=100, margin=True))
     methods = [step['method'] for step in compiled['steps']]
     assert methods[:3] == ['forecast_ebitda', 'forecast_sbc', 'forecast_capex']
     capex = next(step for step in compiled['steps'] if step['method'] == 'forecast_capex')
-    assert capex['args']['method'] == 1
+    assert capex['args']['method'] is None
 
     full_revenue = _capex_case(revenue=100, explicit_ebitda=True, sales_growth=[0.1, 0.1])
     compiled = compile_case(full_revenue)
     capex = next(step for step in compiled['steps'] if step['method'] == 'forecast_capex')
-    assert capex['args']['method'] == 1
+    assert capex['args']['method'] is None
     assert 'forecast_ebitda' not in [step['method'] for step in compiled['steps']]
 
 
-def test_compiler_uses_capex_method_2_without_a_revenue_forecast():
+def test_compiler_leaves_the_capex_method_to_the_default_without_a_revenue_forecast():
     compiled = compile_case(_capex_case())
     methods = [step['method'] for step in compiled['steps']]
     assert methods[:3] == ['forecast_ebitda', 'forecast_sbc', 'forecast_capex']
     capex = next(step for step in compiled['steps'] if step['method'] == 'forecast_capex')
-    assert capex['args']['method'] == 2
+    assert capex['args']['method'] is None
 
     short_revenue = _capex_case(revenue=100, explicit_ebitda=True)
     compiled = compile_case(short_revenue)
     capex = next(step for step in compiled['steps'] if step['method'] == 'forecast_capex')
-    assert capex['args']['method'] == 2
+    assert capex['args']['method'] is None
 
 
 def test_a_stated_full_capex_list_is_kept():

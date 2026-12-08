@@ -62,7 +62,7 @@ _DISTRIBUTION_STUBS = (
 
 _ARG_ORDER = {
     'forecast_ebitda': ('ebitda_ttm', 'gf', 'me', 'mc', 'gsnext'),
-    'forecast_capex': ('capex_f', 'method', 'lam', 'inflation'),
+    'forecast_capex': ('capex_f', 'method', 'lam', 'inflation', 'N'),
     'forecast_dwc': ('dwc_f', 'wc0'),
     'forecast_sbc': ('sbc_f', 'sbc_rate_t'),
     'fcf_from_earnings': ('payout', 'gf', 'ROE'),
@@ -372,7 +372,9 @@ def _forecast_lines(executed, ebitda_step, margin):
         lines.append(
             "# co.forecast_sbc(sbc_f=financials['sbc'], sbc_rate_t=None, financials=financials)"
         )
-    lines.append('# method omitted: 1 when revenue was forecast, 2 when revenue stays 0.')
+    lines.append(
+        '# method None: 1, capex convergence over N years; it falls back to 2 (revenue anchor) '
+        'or 3 (capex/EBITDA) when gt <= lam * inflation.')
     capex = _first(executed, 'forecast_capex')
     if capex:
         lines.append(_call_line(capex))

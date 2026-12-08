@@ -146,32 +146,16 @@ def _passthrough_needed(data):
     return _is_number(lam) and float(lam) != 0.0
 
 
-def _capex_method(baseline, forecast, year, revenue, forecast_ebitda):
-    '''1 when terminal capex can follow revenue, otherwise 2.
+def _capex_method():
+    '''None, so forecast_capex runs its default.
 
-    Method 1 needs the revenue path ``forecast_ebitda`` will store, or a
-    revenue series that already covers every year. A growth-only EBITDA
-    forecast replaces revenue with zeros, so that case stays on method 2.
+    The default is method 1, capex convergence, which needs no revenue. When
+    ``gt`` is at or below ``lam * inflation``, the reinvestment ratio is not
+    positive and forecast_capex logs a warning and falls back to method 2,
+    the revenue anchor, or to method 3 when revenue cannot anchor
+    depreciation.
     '''
-    margin = forecast.get('margin_path') if isinstance(forecast.get('margin_path'), dict) else {}
-    revenue0 = baseline.get('revenue')
-    if (
-        forecast_ebitda
-        and margin.get('me') not in (None, 0)
-        and margin.get('mc') not in (None, 0)
-        and margin.get('gsnext') is not None
-        and _is_number(revenue0)
-        and float(revenue0) != 0
-    ):
-        return 1
-    if (
-        not forecast_ebitda
-        and isinstance(revenue, list)
-        and len(revenue) == year + 1
-        and all(_is_number(item) and float(item) != 0 for item in revenue)
-    ):
-        return 1
-    return 2
+    return None
 
 
 def _revenue_prefix(baseline, forecast):
@@ -327,8 +311,7 @@ def _compile_ebitda(data):
     if forecast_capex or _passthrough_needed(data):
         capex_args = {
             'capex_f': list(capex_series),
-            'method': _capex_method(
-                baseline, forecast, year, financials['revenue'], forecast_ebitda),
+            'method': _capex_method(),
         }
         rates = data.get('rates') or {}
         if rates.get('lam') is not None:

@@ -96,7 +96,7 @@ See [Example](#example) for a full ATKR case with acquisitions. For a new compan
 Methods should generally be run in this order:
 
 1. `company(...)` — optionally pass `financials` to load immediately
-2. `forecast_ebitda`, then `forecast_dwc`, then `forecast_sbc`, then `forecast_capex`. These store series on the instance. They do not change the dict. Call `forecast_dwc` before `forecast_capex`, and call `forecast_sbc` before `forecast_capex` when capex method 1 should use a terminal SBC rate. `load_financials` overlays the stored series.
+2. `forecast_ebitda`, then `forecast_dwc`, then `forecast_sbc`, then `forecast_capex`. These store series on the instance. They do not change the dict. Call `forecast_dwc` before `forecast_capex`, and call `forecast_sbc` before `forecast_capex` when capex methods 1 and 2 should use a terminal SBC rate. `load_financials` overlays the stored series.
 3. `load_financials` — after any `forecast_*` call, even if `financials` went to `__init__`. Otherwise only if not loaded in `__init__`.
 4. `fcf_from_ebitda` **or** `fcf_from_earnings` (or pass `fcfe` / `fcff` / `fcf` into the constructor for a direct DCF)
 5. Optional capital actions (many re-call `fcf_from_ebitda`): `fcf_to_acquire`, `fcf_to_debt`, `noa_to_dispose`, then `fcf_to_allocate` / `fcf_to_buyback` / `fcf_to_bs`
@@ -315,15 +315,99 @@ Build a multi-year EBITDA forecast (and optionally revenue). Growth rates `gf` (
 
 #### `forecast_dwc(dwc_f, financials, wc0)`
 
-Hold non-cash working capital at its anchor share of revenue. `dwc_f[0]` is the year-0 change and is not added to the anchor, because `wc0` is already the balance at the end of year 0. With `k` the last explicit index, `WC_k = wc0 + dwc_f[1] + ... + dwc_f[k]`, and each later year is `dwc[i+1] = WC[i] * (revenue[i+1] / revenue[i] - 1)`. When revenue is zero or missing, that year's dwc is 0 and the balance is held. A list that already covers every year is kept. Run this before `forecast_capex`: method 1 reads the stored dwc. The caller's dict is not modified.
+Hold non-cash working capital at its anchor share of revenue. `dwc_f[0]` is the year-0 change and is not added to the anchor, because `wc0` is already the balance at the end of year 0. With `k` the last explicit index, `WC_k = wc0 + dwc_f[1] + ... + dwc_f[k]`, and each later year is `dwc[i+1] = WC[i] * (revenue[i+1] / revenue[i] - 1)`. When revenue is zero or missing, that year's dwc is 0 and the balance is held. A list that already covers every year is kept. Run this before `forecast_capex`: methods 1 and 2 read the stored dwc. The caller's dict is not modified.
 
-#### `forecast_capex(capex_f, financials, method=None, lam=0, inflation=0.02)`
+#### `forecast_capex(capex_f, financials, method=None, lam=0, inflation=0.02, N=15)`
 
-Extend a partial capex forecast. `method=None` uses method 1 when revenue is non-zero at the last supplied depreciation year and at the terminal year, and method 2 otherwise.
+Extend a partial capex forecast. `method=None` uses method 1, and falls back to method 2 or 3 when method 1's reinvestment ratio is not positive.
 
-Method 1 sets terminal depreciation to `DA[k] / revenue[k] * revenue[year]`, solves terminal capex from the reinvestment rate, and bridges the open years with revenue. The rate is `b = (gt - lam * inflation) / (roict - lam * inflation)`, and the identity uses `C = b * (1 - t)`. `lam` of 0, the default, is `gt / roict` and ignores inflation. `lam` of 1 is the Bradley-Jarrell rate `(gt - inflation) / (roict - inflation)`. `inflation` defaults to 0.02. The same pair is stored for the terminal depreciation plug, including when method 2 holds the last capex-to-EBITDA ratio and when the capex list is already complete. Call `forecast_sbc` first when a terminal SBC rate is set, because the identity uses that SBC. Method 1 logs an error and does not write capex when that revenue is missing, or when `roict - lam * inflation` is not positive.
+All three methods use the reinvestment rate `b = (gt - lam * inflation) / (roict - lam * inflation)`, and the identity uses `C = b * (1 - t)`. `lam` of 0, the default, is `gt / roict` and ignores inflation. `lam` of 1 is the Bradley-Jarrell rate `(gt - inflation) / (roict - inflation)`. `inflation` defaults to 0.02. The same pair is stored for the terminal depreciation plug, including when method 3 holds the last capex-to-EBITDA ratio and when the capex list is already complete. Call `forecast_sbc` first when a terminal SBC rate is set, because the identity uses that SBC. `forecast_capex` logs a warning whenever `gt` is 0 and `lam` is above 0.
 
-Method 2 holds the last capex/EBITDA ratio. A list that already covers every year is left as given. EBITDA comes from a stored `forecast_ebitda` result when that exists, otherwise from `financials['ebitda']`. The completed series is stored on the instance. Negative terminal capex is a warning; the forecast is still returned.
+Method 1 is capex convergence. Terminal depreciation is `DA_t = f * capex_t` with `f = (1 - (1 + gt)**-N) / (N * gt)`, and `f = 1` when `gt` is 0: straight-line lives of `N` years on capex that grew at `gt`. With `E` the terminal EBITDA minus SBC, the identity gives `capex_t = (C * E - dwc_t) / (1 - f * (1 - C))`. Capex from `capex[k]` to `capex_t` follows log growth `ln(1 + gt) + a * (year - i) / n` into year `i + 1`, with `n = year - k` and `a = (ln(capex_t / capex[k]) - n * ln(1 + gt)) / ((n + 1) / 2)`. Depreciation from `DA[k]` to the terminal plug uses the same bridge. A bridge with an endpoint that is not positive falls back to revenue, then to a straight line. Method 1 needs `C` above 0, that is `gt` above `lam * inflation`. An explicit `method=1` logs an error otherwise and suggests `method=2`; `method=None` warns and falls back to method 2, or to method 3 when revenue cannot anchor depreciation. It warns when terminal capex is not positive or when terminal depreciation reaches `E`. The derivation follows.
+
+##### Method 1 derivation
+
+**Notation.** The terminal year is $t$ (`year`). $E_t$ is EBITDA minus stock-based compensation in that year, $EBITDA_t - SBC_t$. $\Delta WC_t$ is the change in non-cash working capital. $DA_t$ and $capex_t$ are terminal depreciation and capital expenditure. $k$ is the last year with a supplied capex or depreciation figure, and $n = t - k$ is the number of open years.
+
+**Reinvestment identity.** Methods 1, 2, and 3 share one identity. $g_t$ is terminal growth (`gt`), $\lambda$ is the inflation pass-through (`lam`), $\pi$ is expected inflation (`inflation`), $ROIC_t$ is the terminal return on invested capital (`roict`), and $t_{tax}$ is the marginal tax rate (`t`):
+
+$$
+b = \frac{g_t - \lambda \pi}{ROIC_t - \lambda \pi}, \qquad C = b\,(1 - t_{tax})
+$$
+
+$$
+capex_t + \Delta WC_t - DA_t = C\,(E_t - DA_t)
+$$
+
+$\lambda = 0$ reduces $b$ to $g_t / ROIC_t$. $\lambda = 1$ is the Bradley-Jarrell rate, $(g_t - \pi) / (ROIC_t - \pi)$.
+
+**Vintage relationship.** Method 1 closes the identity with a depreciation-to-capex ratio. The assumptions are straight-line depreciation over $N$ years, starting the year after an asset is purchased, and capital expenditure that has grown at one constant rate $g$ for at least $N$ years. Depreciation is then the average of the last $N$ vintages of capex:
+
+$$
+DA_t = \frac{1}{N}\sum_{j=1}^{N} capex_{t-j}
+$$
+
+With $capex_{t-j} = capex_t\,(1+g)^{-j}$:
+
+$$
+DA_t = capex_t \cdot \frac{1}{N}\sum_{j=1}^{N}(1+g)^{-j} = capex_t \cdot f(g, N)
+$$
+
+$$
+f(g, N) = \frac{1 - (1+g)^{-N}}{N g}
+$$
+
+As $g \to 0$, $f \to 1$, so depreciation equals capex when growth is zero. The code uses that limit when $g_t = 0$. A convention that also depreciates the current year's capex sums $j = 0$ through $N - 1$ and multiplies $f$ by $(1+g)$. Method 1 uses the first convention.
+
+**Why $g = g_t$.** `value()` capitalizes the cash flow after year $t$ as a perpetuity growing at $g_t$. For that year to be a steady state, depreciation, capex, and operating profit must all grow at $g_t$ afterward, which holds only when $DA_t / capex_t$ stays at $f(g_t, N)$. A capex compound annual growth rate over the explicit years would put that transition into a formula that assumes a steady state. That rate covers at most $n$ of the $N$ vintages, and it depends on $capex_t$, so $g$ and $capex_t$ would have to be solved together as a fixed point. Method 1 sets $g = g_t$.
+
+**Closed form.** Substitute $DA_t = f\,capex_t$, with $f = f(g_t, N)$, into the identity. The two equations are linear in $capex_t$ and $DA_t$, so no iteration is needed:
+
+$$
+capex_t = \frac{C\,E_t - \Delta WC_t}{1 - f\,(1 - C)}, \qquad DA_t = f\,capex_t
+$$
+
+`fcf_from_ebitda` recomputes terminal depreciation from the same identity, $DA_t = (capex_t + \Delta WC_t - C\,E_t) / (1 - C)$. Given this $capex_t$, that plug returns $f\,capex_t$.
+
+**Why $C > 0$ is required.** Rearrange the identity with $DA_t = f\,capex_t$:
+
+$$
+capex_t\,(1 - f) + \Delta WC_t = C\,(E_t - DA_t)
+$$
+
+When $g_t > 0$, $f < 1$. With positive capex and a working-capital change that is not largely negative, the left side is positive. $C \le 0$ can balance that only if $E_t - DA_t \le 0$, so terminal operating profit after stock-based compensation is not positive, or if capex itself is negative. At $C = 0$ the only solution is $capex_t = -\Delta WC_t / (1 - f)$, which is negative when working capital still grows. At $g_t = 0$, $f = 1$ and the denominator of the closed form equals $C$, so there is no solution when $C = 0$.
+
+The vintage model implies positive net investment in fixed assets whenever $g_t > 0$, because capex exceeds depreciation. A reinvestment ratio at or below zero contradicts that. An explicit `method=1` logs an error and returns no capex. `method=None` logs a warning and falls back to method 2, or to method 3 when revenue cannot anchor depreciation. Separately, `forecast_capex` warns whenever $g_t = 0$ and $\lambda > 0$, because that pair makes $C$ negative.
+
+**Bridges.** Open years between the last supplied value and the terminal value follow log growth that fades linearly to $g_t$, the same shape `__stream` uses for growth rates. With $n = t - k$, the log growth from year $i$ into year $i+1$ is
+
+$$
+\ell_i = \ln(1 + g_t) + a\,\frac{t - i}{n}, \qquad i = k, \ldots, t - 1
+$$
+
+The weights on $a$ sum to $(n+1)/2$, because $\sum_{i=k}^{t-1}(t-i)/n = \sum_{m=1}^{n} m/n = (n+1)/2$. Requiring those growth steps to connect $capex_k$ to $capex_t$ fixes $a$:
+
+$$
+a = \frac{\ln(capex_t / capex_k) - n\ln(1+g_t)}{(n+1)/2}
+$$
+
+The level in year $i$ is then
+
+$$
+\ln\frac{X_i}{X_k} = (i - k)\ln(1+g_t) + \frac{a}{n}\sum_{m=k}^{i-1}(t - m)
+$$
+
+Growth into year $t$ is $\ln(1+g_t) + a/n$. Growth reaches $g_t$ only in the step from year $t$ to year $t+1$, which is the step the terminal value capitalizes. Depreciation uses the same bridge from $DA_k$ to the plug $DA_t$, with its own $a$. When an endpoint is not positive, the log bridge is undefined. Capex then falls back to a bridge that is linear in revenue, and then to a straight line in time. Depreciation falls back to the revenue or EBITDA bridge.
+
+**Assumptions and caveats.** $N$ sets capital intensity by itself. Company history enters only through the bridge, so $capex_t / E_t$ depends only on $C$, $f(g_t, N)$, and $\Delta WC_t / E_t$. Two companies with the same $N$, $g_t$, reinvestment ratio, and $\Delta WC_t / E_t$ get the same $DA_t / E_t$. $N$ is better chosen per company, for example as gross property, plant, and equipment divided by annual depreciation.
+
+The formula also assumes year $t$ is already in steady state. A check is to depreciate the bridged capex path itself, $\frac{1}{N}\sum_{j=1}^{N} capex_{t-j}$, and compare it with $f\,capex_t$. On the HROW v07 case at `gt = 0.05103`, the formula gives 398.9 and the vintage sum of the model's own capex path gives 153.7. The gap means the transition is not finished by year $t$, so the terminal value treats the extra depreciation as permanent. A longer `year` closes the gap. Changing the bridge does not, because the bridge cannot change $capex_t$ or $DA_t$.
+
+Method 2 does not use this formula. It sets $DA_t$ from the last supplied depreciation-to-revenue ratio, so company history sets capital intensity, and it still runs when $C \le 0$.
+
+Method 2 sets terminal depreciation to `DA[k] / revenue[k] * revenue[year]`, solves terminal capex from the reinvestment rate, and bridges the open years with revenue. It logs an error and does not write capex when that revenue is missing, or when `roict - lam * inflation` is not positive.
+
+Method 3 holds the last capex/EBITDA ratio. A list that already covers every year is left as given. EBITDA comes from a stored `forecast_ebitda` result when that exists, otherwise from `financials['ebitda']`. The completed series is stored on the instance. Negative terminal capex is a warning; the forecast is still returned.
 
 #### `forecast_sbc(sbc_f, financials, sbc_rate_t=None)`
 
