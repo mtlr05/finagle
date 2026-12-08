@@ -758,3 +758,57 @@ def test_zero_growth_with_positive_lam_warns_for_every_method(method, capex):
     quiet.forecast_capex(capex, financials, method=2, lam=0)
     assert 'gt is 0 with lam' not in _read_log('GT0Q')
     os.remove('GT0Q.log')
+
+
+def _hrow_capex_value(method, ticker):
+    '''HROW v07 through value(). ``method`` is the only forecast_capex difference.'''
+    year = 15
+    financials = {
+        'date': '2025-12-31',
+        'revenue': [272.303, 347.06600002266305, 664.5620000968172, 898.6890003395662, 1125.3910006425767, 1353.3400011887072, 1582.0680015563107, 1759.7010020465077],
+        'ebitda': [61.923],
+        'capex': [0.887],
+        'dwc': [-8.54],
+        'sbc': [12.502],
+        'tax': [3.771],
+        'da': [18.906],
+        'debt': [364.4342838591708] * (year + 1),
+        'interest': [24.18],
+        'cash': 72.927,
+        'nol': 0,
+        'noa': 0,
+    }
+    company = cmp.company(
+        ticker=ticker, rd=0.09672, re=0.10603, t=0.21, te=None,
+        shares=37.229705, price=28.3, gt=0.05103, roict=0.15,
+        year=year, dividend=0)
+    company.forecast_ebitda(
+        61.923,
+        [-0.313954427, 4.110376159, 0.708096306, 0.443170112, 0.293987836, 0.227505679, 0.141889126],
+        financials, me=0.5516028005540413, mc=0.655824, gsnext=0.106135)
+    company.forecast_sbc(sbc_f=[12.502], financials=financials)
+    company.forecast_dwc(dwc_f=[-8.54], financials=financials, wc0=42.521)
+    company.forecast_capex(
+        capex_f=[0.887], method=method, lam=1, inflation=0.0224, financials=financials)
+    company.load_financials(financials=financials.copy())
+    company.fcf_from_ebitda()
+    company.fcf_to_debt(leverage=2.5, year_d=3)
+    return pd.DataFrame(company.value())
+
+
+def test_hrow_forecast_capex_method_1():
+    # HROW v07, capex convergence. Value per share = 178.1446
+    result = _hrow_capex_value(1, 'HROW1')
+    filename = os.path.join(os.path.dirname(__file__), 'hrow_capex_method_1.pkl')
+    answer = pd.read_pickle(filename)
+    os.remove('HROW1.log')
+    pd.testing.assert_frame_equal(answer, result)
+
+
+def test_hrow_forecast_capex_method_2():
+    # HROW v07, depreciation anchored to revenue. Value per share = 175.5863
+    result = _hrow_capex_value(2, 'HROW2')
+    filename = os.path.join(os.path.dirname(__file__), 'hrow_capex_method_2.pkl')
+    answer = pd.read_pickle(filename)
+    os.remove('HROW2.log')
+    pd.testing.assert_frame_equal(answer, result)
