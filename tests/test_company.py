@@ -797,13 +797,15 @@ def _hrow_capex_value(method, ticker):
 
 
 def _hrow_stored_frame(frame):
-    '''Copy with an object index.
+    '''Copy in dtypes the CI pandas can store and compare.
 
-    Pandas 3 pickles that index as a string dtype. Pandas on the CI Python,
-    3.9.12, cannot restore it.
+    Pandas 3 pickles the row index as a string dtype and the date columns as
+    ``datetime64[us]``. Pandas on the CI Python, 3.9.12, cannot restore that
+    string dtype, and it builds these columns as ``datetime64[ns]``.
     '''
     stored = frame.copy()
     stored.index = pd.Index([str(label) for label in stored.index], dtype=object)
+    stored.columns = pd.DatetimeIndex(stored.columns).astype('datetime64[ns]')
     return stored
 
 
