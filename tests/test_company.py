@@ -796,9 +796,20 @@ def _hrow_capex_value(method, ticker):
     return pd.DataFrame(company.value())
 
 
+def _hrow_stored_frame(frame):
+    '''Copy with an object index.
+
+    Pandas 3 pickles that index as a string dtype. Pandas on the CI Python,
+    3.9.12, cannot restore it.
+    '''
+    stored = frame.copy()
+    stored.index = pd.Index([str(label) for label in stored.index], dtype=object)
+    return stored
+
+
 def test_hrow_forecast_capex_method_1():
     # HROW v07, capex convergence. Value per share = 178.1446
-    result = _hrow_capex_value(1, 'HROW1')
+    result = _hrow_stored_frame(_hrow_capex_value(1, 'HROW1'))
     filename = os.path.join(os.path.dirname(__file__), 'hrow_capex_method_1.pkl')
     answer = pd.read_pickle(filename)
     os.remove('HROW1.log')
@@ -807,7 +818,7 @@ def test_hrow_forecast_capex_method_1():
 
 def test_hrow_forecast_capex_method_2():
     # HROW v07, depreciation anchored to revenue. Value per share = 175.5863
-    result = _hrow_capex_value(2, 'HROW2')
+    result = _hrow_stored_frame(_hrow_capex_value(2, 'HROW2'))
     filename = os.path.join(os.path.dirname(__file__), 'hrow_capex_method_2.pkl')
     answer = pd.read_pickle(filename)
     os.remove('HROW2.log')
