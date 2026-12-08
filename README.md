@@ -332,11 +332,11 @@ Method 1 is capex convergence. Terminal depreciation is `DA_t = f * capex_t` wit
 **Reinvestment identity.** Methods 1, 2, and 3 share one identity. $g_t$ is terminal growth (`gt`), $\lambda$ is the inflation pass-through (`lam`), $\pi$ is expected inflation (`inflation`), $ROIC_t$ is the terminal return on invested capital (`roict`), and $t_{tax}$ is the marginal tax rate (`t`):
 
 $$
-b = \frac{g_t - \lambda \pi}{ROIC_t - \lambda \pi}, \qquad C = b\,(1 - t_{tax})
+b = \frac{g_t - \lambda \pi}{ROIC_t - \lambda \pi}, \qquad C = b \cdot (1 - t_{tax})
 $$
 
 $$
-capex_t + \Delta WC_t - DA_t = C\,(E_t - DA_t)
+capex_t + \Delta WC_t - DA_t = C \cdot (E_t - DA_t)
 $$
 
 $\lambda = 0$ reduces $b$ to $g_t / ROIC_t$. $\lambda = 1$ is the Bradley-Jarrell rate, $(g_t - \pi) / (ROIC_t - \pi)$.
@@ -347,7 +347,7 @@ $$
 DA_t = \frac{1}{N}\sum_{j=1}^{N} capex_{t-j}
 $$
 
-With $capex_{t-j} = capex_t\,(1+g)^{-j}$:
+With $capex_{t-j} = capex_t \cdot (1+g)^{-j}$:
 
 $$
 DA_t = capex_t \cdot \frac{1}{N}\sum_{j=1}^{N}(1+g)^{-j} = capex_t \cdot f(g, N)
@@ -361,18 +361,18 @@ As $g \to 0$, $f \to 1$, so depreciation equals capex when growth is zero. The c
 
 **Why $g = g_t$.** `value()` capitalizes the cash flow after year $t$ as a perpetuity growing at $g_t$. For that year to be a steady state, depreciation, capex, and operating profit must all grow at $g_t$ afterward, which holds only when $DA_t / capex_t$ stays at $f(g_t, N)$. A capex compound annual growth rate over the explicit years would put that transition into a formula that assumes a steady state. That rate covers at most $n$ of the $N$ vintages, and it depends on $capex_t$, so $g$ and $capex_t$ would have to be solved together as a fixed point. Method 1 sets $g = g_t$.
 
-**Closed form.** Substitute $DA_t = f\,capex_t$, with $f = f(g_t, N)$, into the identity. The two equations are linear in $capex_t$ and $DA_t$, so no iteration is needed:
+**Closed form.** Substitute $DA_t = f \cdot capex_t$, with $f = f(g_t, N)$, into the identity. The two equations are linear in $capex_t$ and $DA_t$, so no iteration is needed:
 
 $$
-capex_t = \frac{C\,E_t - \Delta WC_t}{1 - f\,(1 - C)}, \qquad DA_t = f\,capex_t
+capex_t = \frac{C \cdot E_t - \Delta WC_t}{1 - f \cdot (1 - C)}, \qquad DA_t = f \cdot capex_t
 $$
 
-`fcf_from_ebitda` recomputes terminal depreciation from the same identity, $DA_t = (capex_t + \Delta WC_t - C\,E_t) / (1 - C)$. Given this $capex_t$, that plug returns $f\,capex_t$.
+`fcf_from_ebitda` recomputes terminal depreciation from the same identity, $DA_t = (capex_t + \Delta WC_t - C \cdot E_t) / (1 - C)$. Given this $capex_t$, that plug returns $f \cdot capex_t$.
 
-**Why $C > 0$ is required.** Rearrange the identity with $DA_t = f\,capex_t$:
+**Why $C > 0$ is required.** Rearrange the identity with $DA_t = f \cdot capex_t$:
 
 $$
-capex_t\,(1 - f) + \Delta WC_t = C\,(E_t - DA_t)
+capex_t \cdot (1 - f) + \Delta WC_t = C \cdot (E_t - DA_t)
 $$
 
 When $g_t > 0$, $f < 1$. With positive capex and a working-capital change that is not largely negative, the left side is positive. $C \le 0$ can balance that only if $E_t - DA_t \le 0$, so terminal operating profit after stock-based compensation is not positive, or if capex itself is negative. At $C = 0$ the only solution is $capex_t = -\Delta WC_t / (1 - f)$, which is negative when working capital still grows. At $g_t = 0$, $f = 1$ and the denominator of the closed form equals $C$, so there is no solution when $C = 0$.
@@ -382,7 +382,7 @@ The vintage model implies positive net investment in fixed assets whenever $g_t 
 **Bridges.** Open years between the last supplied value and the terminal value follow log growth that fades linearly to $g_t$, the same shape `__stream` uses for growth rates. With $n = t - k$, the log growth from year $i$ into year $i+1$ is
 
 $$
-\ell_i = \ln(1 + g_t) + a\,\frac{t - i}{n}, \qquad i = k, \ldots, t - 1
+\ell_i = \ln(1 + g_t) + a \cdot \frac{t - i}{n}, \qquad i = k, \ldots, t - 1
 $$
 
 The weights on $a$ sum to $(n+1)/2$, because $\sum_{i=k}^{t-1}(t-i)/n = \sum_{m=1}^{n} m/n = (n+1)/2$. Requiring those growth steps to connect $capex_k$ to $capex_t$ fixes $a$:
@@ -401,7 +401,7 @@ Growth into year $t$ is $\ln(1+g_t) + a/n$. Growth reaches $g_t$ only in the ste
 
 **Assumptions and caveats.** $N$ sets capital intensity by itself. Company history enters only through the bridge, so $capex_t / E_t$ depends only on $C$, $f(g_t, N)$, and $\Delta WC_t / E_t$. Two companies with the same $N$, $g_t$, reinvestment ratio, and $\Delta WC_t / E_t$ get the same $DA_t / E_t$. $N$ is better chosen per company, for example as gross property, plant, and equipment divided by annual depreciation.
 
-The formula also assumes year $t$ is already in steady state. A check is to depreciate the bridged capex path itself, $\frac{1}{N}\sum_{j=1}^{N} capex_{t-j}$, and compare it with $f\,capex_t$. On the HROW v07 case at `gt = 0.05103`, the formula gives 398.9 and the vintage sum of the model's own capex path gives 153.7. The gap means the transition is not finished by year $t$, so the terminal value treats the extra depreciation as permanent. A longer `year` closes the gap. Changing the bridge does not, because the bridge cannot change $capex_t$ or $DA_t$.
+The formula also assumes year $t$ is already in steady state. A check is to depreciate the bridged capex path itself, $\frac{1}{N}\sum_{j=1}^{N} capex_{t-j}$, and compare it with $f \cdot capex_t$. On the HROW v07 case at `gt = 0.05103`, the formula gives 398.9 and the vintage sum of the model's own capex path gives 153.7. The gap means the transition is not finished by year $t$, so the terminal value treats the extra depreciation as permanent. A longer `year` closes the gap. Changing the bridge does not, because the bridge cannot change $capex_t$ or $DA_t$.
 
 Method 2 does not use this formula. It sets $DA_t$ from the last supplied depreciation-to-revenue ratio, so company history sets capital intensity, and it still runs when $C \le 0$.
 
