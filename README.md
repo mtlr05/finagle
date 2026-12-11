@@ -327,7 +327,7 @@ Method 1 is capex convergence. Terminal depreciation is `DA_t = f * capex_t` wit
 
 ##### Method 1 derivation
 
-**Notation.** The terminal year is $t$ (`year`). $E_t$ is EBITDA minus stock-based compensation in that year, $EBITDA_t - SBC_t$. $\Delta WC_t$ is the change in non-cash working capital. $DA_t$ and $capex_t$ are terminal depreciation and capital expenditure. $k$ is the last year with a supplied capex or depreciation figure, and $n = t - k$ is the number of open years.
+**Notation.** $t$ is the final forecast year (`year`). The terminal year is $t + 1$. $E_t$ is EBITDA minus stock-based compensation in year $t$, $EBITDA_t - SBC_t$. $\Delta WC_t$ is the change in non-cash working capital in year $t$. $DA_t$ and $capex_t$ are depreciation and capital expenditure in year $t$. $k$ is the last year with a supplied capex or depreciation figure, and $n = t - k$ is the number of open years.
 
 **Reinvestment identity.** Methods 1, 2, and 3 share one identity. $g_t$ is terminal growth (`gt`), $\lambda$ is the inflation pass-through (`lam`), $\pi$ is expected inflation (`inflation`), $ROIC_t$ is the terminal return on invested capital (`roict`), and $t_{tax}$ is the marginal tax rate (`t`):
 
@@ -405,7 +405,7 @@ The formula also assumes year $t$ is already in steady state. A check is to depr
 
 Method 2 does not use this formula. It sets $DA_t$ from the last supplied depreciation-to-revenue ratio, so company history sets capital intensity, and it still runs when $C \le 0$.
 
-Method 2 sets terminal depreciation to `DA[k] / revenue[k] * revenue[year]`, solves terminal capex from the reinvestment rate, and bridges the open years with revenue. It logs an error and does not write capex when that revenue is missing, or when `roict - lam * inflation` is not positive.
+Method 2 sets terminal depreciation to `DA[k] / revenue[k] * revenue[year]` and solves terminal capex from the reinvestment rate. Open capex years use the same log-growth fade as method 1. Depreciation stays on the revenue bridge, so the depreciation-to-revenue ratio holds in every open year. A capex endpoint that is not positive falls back to a bridge that is linear in revenue, and then to a straight line in time. It logs an error and does not write capex when that revenue is missing, or when `roict - lam * inflation` is not positive.
 
 Method 3 holds the last capex/EBITDA ratio. A list that already covers every year is left as given. EBITDA comes from a stored `forecast_ebitda` result when that exists, otherwise from `financials['ebitda']`. The completed series is stored on the instance. Negative terminal capex is a warning; the forecast is still returned.
 
@@ -494,12 +494,12 @@ A valuation based on FCFE discounts these cashflows to present from the period i
 
 ## Terminal equity cash flow (`fcfet`)
 
-On the EBITDA path, `value()` discounts explicit FCFE through the last forecast year and then a growing perpetuity. `fcfet` is free cash flow to equity in the first year after that forecast. It is not a column on `fin`. Equity value at the end of the last explicit year is `fcfet / (re - gt)`. The dividend-discount terminal value uses the same cash flow divided by the ending share count.
+On the EBITDA path, `value()` discounts explicit FCFE through the last forecast year and then a growing perpetuity. `fcfet` is free cash flow to equity in the first year after that forecast. It is not a column on `fin`. Equity value at the end of the final forecast year is `fcfet / (re - gt)`. The dividend-discount terminal value uses the same cash flow divided by the ending share count.
 
-`fcf` in the last explicit year is after interest and before net borrowing. Interest that year is `rd` times prior-year debt. The first perpetuity year is built from these assumptions:
+`fcf` in the final forecast year is after interest and before net borrowing. Interest that year is `rd` times prior-year debt. The first perpetuity year is built from these assumptions:
 
 - EBITDA, stock-based compensation, capex, the change in working capital, and cash tax aside from the interest shield all grow at `gt`.
-- Opening debt is the last explicit year's ending debt, so interest is `rd` times that balance.
+- Opening debt is the final forecast year's ending debt, so interest is `rd` times that balance.
 - Debt then grows at `gt`, so net borrowing equals `gt` times ending debt.
 - The interest tax shield is at the marginal rate `t`. One more dollar of interest changes `fcf` by `-(1 - t)`.
 
@@ -513,7 +513,7 @@ fcfet = fcf * (1 + gt)
 
 `Debt_prior` is ending debt minus `dDebt`.
 
-Two reductions check the expression. With no growth and no debt change, the last two terms are zero and `fcfet = fcf`. When debt already grew at `gt` in the last explicit year (`dDebt = gt * Debt_prior`), the interest correction is zero and `gt * Debt = dDebt * (1 + gt)`, so `fcfet = (fcf + dDebt) * (1 + gt)`. That is last year's free cash flow to equity, before any acquisition cash in `MnA`, grown at `gt`.
+Two reductions check the expression. With no growth and no debt change, the last two terms are zero and `fcfet = fcf`. When debt already grew at `gt` in the final forecast year (`dDebt = gt * Debt_prior`), the interest correction is zero and `gt * Debt = dDebt * (1 + gt)`, so `fcfet = (fcf + dDebt) * (1 + gt)`. That is last year's free cash flow to equity, before any acquisition cash in `MnA`, grown at `gt`.
 
 ## Treatment and interpretation of cash
 

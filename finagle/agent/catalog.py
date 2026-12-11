@@ -37,7 +37,7 @@ def describe_inputs():
         },
         'year_index': (
             'Index 0 is the baseline period. Index 1 is the first forecast year. '
-            'year is the last explicit year, so a full series has year + 1 values. '
+            'year is the final forecast year, so a full series has year + 1 values. '
             'The baseline is the last completed fiscal year, never trailing twelve '
             'months, because EBITDA growth is measured from it.'
         ),
@@ -198,7 +198,7 @@ def describe_inputs():
 def _fields():
     return [
         _field('ticker', 'string', 'Article or the user', 'The company the article is about.', True),
-        _field('year', 'integer', 'assumption', 'How many years to forecast before the terminal year. 10 is a common assumption.', True),
+        _field('year', 'integer', 'assumption', 'How many years to forecast after year 0. year is the final forecast year. The terminal year follows it and is not stored. 10 is a common assumption.', True),
         _field('path', 'ebitda, earnings, or fcfe', 'assumption', 'Omit to use the EBITDA path.', False),
         _field('market.shares', 'millions of shares', 'article, attachment, 10-K, or yfinance', 'All classes. build_baseline and the 10-K helper return this beside the baseline, not inside it.', True),
         _field('market.price', 'per share, reporting currency', 'article or build_baseline (yfinance)', 'Current price, with as_of and currency. A listing in another currency must be converted. Required for buybacks when distribution.price is omitted.', False),

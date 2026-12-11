@@ -86,7 +86,7 @@ class company:
         capex * (1 - (1 + gt)**-N) / (N * gt), method 2 to the last
         depreciation-to-revenue ratio, and method 3 holds capex at the last
         capex-to-EBITDA ratio.
-        year (int): final forecast year. Year before the terminal year.
+        year (int): final forecast year. The terminal year, also called the perpetuity year, is the following year and is not stored.
         fcfe (list,None): free cash flow to equity
         fcff (list,None): free cash flow to firm
         roict (float): return on invested capital in the terminal year, 15%
@@ -107,7 +107,7 @@ class company:
         shares (int): shares outstanding. Should include all classes if
         multiple classes exist
         price (float): current share price
-        year (int): final forecast year. Year before the terminal year.
+        year (int): final forecast year. The terminal year, also called the perpetuity year, is the following year and is not stored.
         years (list): list of years, starting at 0 (current year)
         now (date): todays date
         buybacks (bool):
@@ -319,8 +319,8 @@ class company:
     def __pv(self, cfs, g, r, cft=None):
         '''calculate the present value of future cash flows. To be even more
         clear, any flows from the current year are not included in the present
-        value calculation - only future years the last cf in cfs is the year
-        before the terminal year
+        value calculation - only future years. The last cf in cfs is the final
+        forecast year. cft is the cash flow in the terminal year.
 
         Args:
             cfs: array of cash flows
@@ -640,11 +640,13 @@ class company:
         2, or to method 3 when revenue cannot anchor depreciation.
 
         ``method`` 2 sets terminal depreciation from the last
-        depreciation-to-revenue ratio, solves terminal capex from the ROIC
-        identity, and bridges the open years with revenue. It needs revenue
-        that is non-zero at the last supplied depreciation year and at the
-        terminal year. ``method`` 3 holds the last capex-to-EBITDA ratio. The
-        caller's dictionary is not modified.
+        depreciation-to-revenue ratio and solves terminal capex from the ROIC
+        identity. Open capex years use the same log-growth fade as method 1.
+        Depreciation stays on the revenue bridge. A capex endpoint that is not
+        positive falls back to revenue, then to a straight line. It needs
+        revenue that is non-zero at the last supplied depreciation year and at
+        the terminal year. ``method`` 3 holds the last capex-to-EBITDA ratio.
+        The caller's dictionary is not modified.
 
         The identity uses ``b = (gt - lam * inflation) / (roict - lam * inflation)``
         and ``C = b * (1 - t)``. ``lam`` of 0, the default, is ``gt / roict`` and
@@ -865,8 +867,10 @@ class company:
     def _forecast_capex_from_revenue(self, capex_f, financials, lam=0, inflation=0.02):
         '''Terminal capex from the depreciation-to-revenue ratio and the ROIC identity.
 
-        ``lam`` and ``inflation`` are stored for the depreciation plug. ``lam``
-        of 0 keeps ``gt / roict``. ``lam`` of 1 is the Bradley-Jarrell rate.
+        Open capex years use the log-growth fade. Depreciation stays on the
+        revenue bridge. ``lam`` and ``inflation`` are stored for the
+        depreciation plug. ``lam`` of 0 keeps ``gt / roict``. ``lam`` of 1 is
+        the Bradley-Jarrell rate.
         '''
         try:
             lam = float(lam)
@@ -914,19 +918,22 @@ class company:
                 'negative capex in terminal year, check depreciation, revenue, and growth assumptions')
 
         k = length - 1
-        span = float(revenue[self.year]) - float(revenue[k])
-        if not np.isfinite(span) or span == 0:
-            self.log.error(
-                'revenue does not change between the last supplied capex '
-                'and the terminal year; cannot interpolate')
-            step = self.year - k
-            for i in range(k + 1, self.year + 1):
-                capex.append(capex[k] + (capex_t - capex[k]) * (i - k) / step)
-        else:
-            filled = self._proportional_bridge(
-                capex[k], capex_t, revenue, k, self.year)
-            capex.extend(filled)
-            capex.append(capex_t)
+        filled = self._growth_fade_bridge(capex[k], capex_t, k, self.year)
+        if filled is None:
+            self.log.warning(
+                'capex growth bridge needs positive capex at both ends; bridging with revenue')
+            if self._finite_nonzero(revenue, k) and self._finite_nonzero(revenue, self.year):
+                filled = self._proportional_bridge(
+                    float(capex[k]), capex_t, [float(x) for x in revenue], k, self.year)
+            if filled is None:
+                self.log.warning('capex bridge falls back to a straight time line')
+                step = self.year - k
+                filled = [
+                    float(capex[k]) + (capex_t - float(capex[k])) * (i - k) / step
+                    for i in range(k + 1, self.year)
+                ]
+        capex.extend(filled)
+        capex.append(capex_t)
 
         if financials is not None:
             self._forecasts['capex'] = list(capex)
@@ -1186,7 +1193,7 @@ class company:
         self.__iset('interest', 0, interest0)
         
         # Terminal depreciation is the plug that makes net investment match
-        # growth and ROIC in the last explicit year:
+        # growth and ROIC in the final forecast year:
         # capex + dwc - DA = b * (EBITDA - SBC - DA) * (1 - t)
         # b = (gt - lam * inflation) / (roict - lam * inflation)
         # lam of 0 is gt/roict. The pair is the one forecast_capex stored.

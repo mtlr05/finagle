@@ -374,11 +374,13 @@ def test_method_2_solves_terminal_capex_and_rounds_trip_depreciation():
     da_t = 12 / 220 * 280
     capex_t = da_t * (1 - C) - 1 + C * (140 - 5)
     revenue = financials['revenue']
-    expected = [20]
-    for i in range(1, year + 1):
-        expected.append(20 + (capex_t - 20) * (revenue[i] - revenue[0]) / (revenue[year] - revenue[0]))
-    assert capex == pytest.approx(expected)
     assert capex[-1] == pytest.approx(capex_t)
+    assert company._da_bridge is None
+    base = math.log1p(company.gt)
+    a = (math.log(capex_t / 20) - year * base) / ((year + 1) / 2)
+    growth = _log_growth(capex)
+    for i in range(year):
+        assert growth[i] == pytest.approx(base + a * (year - i) / year)
 
     company.load_financials(financials.copy())
     company.fcf_from_ebitda()
@@ -793,7 +795,8 @@ def _hrow_capex_value(method, ticker):
     company.load_financials(financials=financials.copy())
     company.fcf_from_ebitda()
     company.fcf_to_debt(leverage=2.5, year_d=3)
-    return pd.DataFrame(company.value())
+    frame = pd.DataFrame(company.value())
+    return frame, company
 
 
 def _hrow_stored_frame(frame):
@@ -811,7 +814,8 @@ def _hrow_stored_frame(frame):
 
 def test_hrow_forecast_capex_method_1():
     # HROW v07, capex convergence. Value per share = 178.1446
-    result = _hrow_stored_frame(_hrow_capex_value(1, 'HROW1'))
+    result, _company = _hrow_capex_value(1, 'HROW1')
+    result = _hrow_stored_frame(result)
     filename = os.path.join(os.path.dirname(__file__), 'hrow_capex_method_1.pkl')
     answer = pd.read_pickle(filename)
     os.remove('HROW1.log')
@@ -819,8 +823,16 @@ def test_hrow_forecast_capex_method_1():
 
 
 def test_hrow_forecast_capex_method_2():
-    # HROW v07, depreciation anchored to revenue. Value per share = 175.5863
-    result = _hrow_stored_frame(_hrow_capex_value(2, 'HROW2'))
+    # HROW v07, depreciation anchored to revenue. Value per share = 193.8379
+    result, company = _hrow_capex_value(2, 'HROW2')
+    result = _hrow_stored_frame(result)
+    capex = [float(value) for value in company.fin['capex']]
+    assert capex == pytest.approx([
+        0.89, 1.85, 3.67, 6.97, 12.65, 21.93, 36.33, 57.52,
+        87.02, 125.78, 173.71, 229.24, 289.06, 348.27, 400.93, 441.01,
+    ], abs=0.01)
+    assert float(company.fin['da'].iloc[-1]) == pytest.approx(229.36, abs=0.01)
+    assert company._da_bridge is None
     filename = os.path.join(os.path.dirname(__file__), 'hrow_capex_method_2.pkl')
     answer = pd.read_pickle(filename)
     os.remove('HROW2.log')
